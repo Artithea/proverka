@@ -1,7 +1,7 @@
 # Проверка самого прибора на стороне GitHub.
 #
 # ЗАЧЕМ ИМЕННО selftest. Прибор объявляет, что умеет краснеть, — и здесь это
-# доказывается: он подкладывает сам себе одиннадцать порч и обязан поймать все.
+# доказывается: он подкладывает сам себе порчи и обязан поймать все.
 # Не поймал хоть одну — сборка красная, и пользоваться таким прибором нельзя.
 name: selftest
 
@@ -30,13 +30,19 @@ jobs:
           set -o pipefail
           python3 proverka selftest 2>&1 | tee /tmp/selftest.log
 
-      # Код возврата 0 сам по себе ничего не значит: он же бывает и при нуле
-      # запущенных проверок. Поэтому смотрим на ЧИСЛО пойманных порч.
+      # Итоговая строка подтверждает, что прибор дошёл до конца всего набора.
       - name: Убедиться, что порчи реально подкладывались
         run: |
-          n=$(grep -c '\[поймал\]' /tmp/selftest.log || true)
-          echo "поймано порч: $n"
-          if [ "${n:-0}" -lt 11 ]; then
-            echo "::error::Поймано ${n:-0} порч из 11. Прибор ослеп."
-            exit 1
-          fi
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          lines = Path("/tmp/selftest.log").read_text(encoding="utf-8").splitlines()
+          summary = lines[-1] if lines else ""
+          match = re.match(r"Прибор годен: поймал все порчи \(([0-9]+) из ([0-9]+)\)(?:, |$)", summary)
+          if not match:
+              raise SystemExit("::error::В последней строке нет итога selftest.")
+          caught, total = map(int, match.groups())
+          if caught != total or total < 44:
+              raise SystemExit(f"::error::Поймано {caught} из {total}. Должны пройти все пробы, минимум 44.")
+          PY

@@ -28,18 +28,18 @@ import sys
 # натравить на заведомо известный случай и убедиться, что он зрячий. Вывод «ключей
 # не найдено» без такой проверки не значит ничего.
 _ПО_УМОЛЧАНИЮ = [
-    "~/.secrets",
-    "~/businesses",
-    "~/apps",
-    "~/artemis",
+    os.path.expanduser("~/.secrets"),
+    os.path.expanduser("~/businesses"),
+    os.path.expanduser("~/apps"),
+    os.path.expanduser("~/projects"),
     "/etc/systemd/system",
-    "~/.config/systemd/user",
+    os.path.expanduser("~/.config/systemd/user"),
 ]
 КОРНИ = [к for к in os.environ.get("PROVERKA_ROOTS", "").split(":") if к] \
         or _ПО_УМОЛЧАНИЮ
 
 # 🔒 Закрытый контур и мусор, куда ходить незачем.
-ЗАПРЕТ = ("~/Personal", "~/personal")
+ЗАПРЕТ = (os.path.expanduser("~/Personal"), os.path.expanduser("~/personal"))
 ПРОПУСК = {"node_modules", ".git", ".next", "dist", "build", "__pycache__",
            ".venv", "venv", "coverage", "backups", "logs", ".cache",
            "evidence", ".pytest_cache", "worktrees"}
