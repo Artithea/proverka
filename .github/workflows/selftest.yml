@@ -25,6 +25,9 @@ jobs:
           python3 -m py_compile proverka proverka-klyuchi proverka-vosstanovlenie
           bash -n proverka-hook-push
 
+      - name: Заслон на секреты закрыт при поломке gitleaks
+        run: bash tests/hook-push-sekrety.test.sh proverka-hook-push
+
       - name: Прибор обязан поймать ВСЕ подложенные порчи
         run: |
           set -o pipefail

@@ -40,6 +40,12 @@ secrets_check() {
     echo "   Вернуть файл или осознанно обойти: git push --no-verify"
     return 1
   fi
+  # Пустой или обрезанный свод gitleaks читает как «правил нет — чисто».
+  if ! grep -q '^[[:space:]]*\[\[rules\]\]' "$gitleaks_cfg"; then
+    echo "🔴 Заслон на секреты не может отработать: в своде $gitleaks_cfg нет ни одного своего правила [[rules]] (встроенных gitleaks мало)"
+    echo "   Вернуть файл или осознанно обойти: git push --no-verify"
+    return 1
+  fi
 
   local zero_re='^0*$'
   local found=0
@@ -58,7 +64,17 @@ secrets_check() {
       range="$local_sha --not --remotes"
     else
       range="$remote_sha..$local_sha"
+      # Старого конца у нас нет (push --force поверх чужого): на ошибке git log gitleaks отвечает 0 и «[]».
+      if ! git -C "$root" cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+        range="$local_sha --not --remotes"
+      fi
     fi
+    # shellcheck disable=SC2086 # диапазон намеренно делится на слова, как в --log-opts
+    if ! git -C "$root" rev-list $range >/dev/null 2>&1; then
+      echo "🔴 Заслон на секреты: git не разобрал диапазон $range на $local_ref — отправка остановлена"
+      rm -f "$report"; return 1
+    fi
+    : > "$report"   # отчёт прошлой ветки не должен читаться как ответ этой
 
     # --redact: значения ключей НЕ печатаются никогда, только где и какое правило.
     timeout 180 "$gitleaks_bin" detect \
@@ -71,11 +87,32 @@ secrets_check() {
       echo "🔴 Заслон на секреты не уложился в 3 минуты на $local_ref — отправка остановлена"
       rm -f "$report"; return 1
     fi
+    # gitleaks отвечает 0 «чисто» или 1 «найдено»; всё прочее — сбой прибора (убит
+    # ограничителем памяти — 137, неподдерживаемое выражение в своде — 2 и т.п.). Сбой с пустым
+    # отчётом раньше читался как «секретов нет» — и отправка шла. Закрыто при поломке и здесь.
+    # Свод с ошибкой разбора даёт код 1 без отчёта — его ловит проверка отчёта ниже.
+    if [ "$rc" != "0" ] && [ "$rc" != "1" ]; then
+      echo "🔴 Заслон на секреты не отработал на $local_ref (gitleaks код $rc) — отправка остановлена"
+      rm -f "$report"; return 1
+    fi
 
-    if [ -s "$report" ]; then
-      local n
-      n="$(python3 -c "import json,sys;print(len(json.load(open('$report'))))" 2>/dev/null || echo 0)"
-      if [ "${n:-0}" -gt 0 ]; then
+    # Отчёт обязан читаться: «не прочитан» — не «чисто». При коде 1 в нём должна быть хоть одна находка.
+    local n
+    n="$(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(len(d) if isinstance(d,list) else 'bad')" "$report" 2>/dev/null)"
+    case "$n" in
+      ''|*[!0-9]*)
+        if [ "$rc" = "1" ] || [ -s "$report" ]; then
+          echo "🔴 Заслон на секреты: отчёт gitleaks не прочитан на $local_ref (код $rc) — отправка остановлена"
+          rm -f "$report"; return 1
+        fi
+        n=0;;
+    esac
+    if [ "$rc" = "1" ] && [ "$n" -eq 0 ]; then
+      echo "🔴 Заслон на секреты: gitleaks сообщил о находке, а отчёт пуст на $local_ref — отправка остановлена"
+      rm -f "$report"; return 1
+    fi
+
+    if [ "$n" -gt 0 ]; then
         found=$((found + n))
         echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в том, что отправляется ($local_ref): $n шт."
         python3 - "$report" <<'PY' 2>/dev/null
@@ -84,7 +121,6 @@ for f in json.load(open(sys.argv[1]))[:10]:
     print(f"     · {f.get('RuleID','?')} — {f.get('File','?')}:{f.get('StartLine','?')}"
           f" (коммит {str(f.get('Commit',''))[:8]})")
 PY
-      fi
     fi
   done
 
