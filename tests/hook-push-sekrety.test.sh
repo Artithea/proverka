@@ -280,6 +280,13 @@ gk checkout -q -b en "$B"; : > "$k/e-$KEY.txt"; gk add "e-$KEY.txt"; gk commit -
 gk checkout -q -b rn "$B"; gk mv a.txt "r-$KEY.txt"; gk commit -q -m rename-name; RNK="$(gk rev-parse HEAD)"
 gk checkout -q -b mq "$M2"; gk merge -q --no-commit side >/dev/null 2>&1; : > "$k/q-$KEY-ё.txt"; gk add -A; gk commit -q -m merge-quoted
 MQ="$(gk rev-parse HEAD)"
+# Круг 2, п.3: коммиты с SSH-подписью — чистый и с ключом.
+ssh-keygen -q -t ed25519 -N '' -C t@t -f "$t/sk" >/dev/null 2>&1 || { bad=$((bad+1)); echo "ПРОВАЛ: ssh-keygen не создал ключ подписи, проба слепа"; }
+gk checkout -q -b sg "$B"; echo signed > "$k/sg.txt"; gk add sg.txt
+gk -c gpg.format=ssh -c user.signingkey="$t/sk.pub" commit -q -S -m signed-clean; SG="$(gk rev-parse HEAD)"
+printf 'ks = "%s"\n' "$KEY" > "$k/sgk.txt"; gk add sgk.txt
+gk -c gpg.format=ssh -c user.signingkey="$t/sk.pub" commit -q -S -m signed-key; SGK="$(gk rev-parse HEAD)"
+gk cat-file commit "$SGK" | grep -q '^gpgsig ' || { bad=$((bad+1)); echo "ПРОВАЛ: коммит не подписан, проба слепа"; }
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 # Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
 r3="$t/r3"; git init -q -b main "$r3"
@@ -400,6 +407,24 @@ key 0 'обычное слияние main в ветку — идёт' "refs/head
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'новый пустой файл, имя — ключ — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/en $EN refs/heads/en $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл переименован в имя с ключом — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/rn $RNK refs/heads/rn $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл слияния, имя с ключом и не-ASCII — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mq $MQ refs/heads/mq $M2" origin x
+# Круг 2, п.3: при log.showSignature=true git log зовёт проверку подписи; SSH-подпись без allowedSignersFile пишет
+# «error:» — прежде ложный стоп, а ключ подписанного коммита gitleaks терял.
+gk config log.showSignature true; gk config gpg.format ssh
+key 0 'подписанный коммит при log.showSignature=true — идёт' "refs/heads/sg $SG refs/heads/sg $B" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'подписанный коммит с ключом при log.showSignature=true — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/sg $SGK refs/heads/sg $SG" origin x
+gk config --unset log.showSignature; gk config --unset gpg.format
+# Пейджер: хук под терминалом (script), подложный «proverka gate» зовёт git log с выводом на терминал — пейджер git
+# не запускается (core.pager оставил бы метку).
+mkdir -p "$t/pg"; git -C "$t/pg" init -q -b main; touch "$t/pg/КАЧЕСТВО.yml"
+git -C "$t/pg" -c user.name=t -c user.email=t@t commit -q --allow-empty -m pg; PG="$(git -C "$t/pg" rev-parse HEAD)"
+git -C "$t/pg" config core.pager "touch $t/pager-ran; cat"
+printf '#!/usr/bin/env bash\n[ "$1" = gate ] && git -C "$2" log -1 --format=%%s\nexit 0\n' > "$t/home/.local/bin/proverka"; chmod +x "$t/home/.local/bin/proverka"
+printf 'cd %q && printf "refs/heads/main %%s refs/heads/main %%s\\n" %q %q | HOME=%q FAKE_KEY=%q bash %q origin x\n' \
+  "$t/pg" "$PG" "$Z" "$t/home" "$KEY" "$HOOK" > "$t/pg.sh"
+env -u GIT_PAGER -u PAGER script -qec "bash $t/pg.sh" /dev/null > "$t/out" 2>&1; got=$?
+if [ ! -e "$t/pager-ran" ] && [ "$got" = 0 ] && grep -q '^pg' "$t/out"; then ok=$((ok+1))
+else bad=$((bad+1)); echo "ПРОВАЛ: пейджер git в хуке — код $got, метка $([ -e "$t/pager-ran" ] && echo есть || echo нет), git log $(grep -q '^pg' "$t/out" && echo отработал || echo НЕ отработал)"; fi
+rm -f "$t/home/.local/bin/proverka" "$t/pager-ran"
 # Круг 2, п.2: git log -p обрывается молча (код 1, ни вывода, ни stderr) — gitleaks 8.30.1 отвечает «0, []».
 GITWRAP=logp-fail PATH="$t/gitwrap:$PATH" key 1 'git log -p упал молча (код 1, stderr пуст) — стоп' "refs/heads/ign $IG refs/heads/ign $B" origin x
 # Настоящая отправка git push: хук получает от git его окружение (в связанной копии — GIT_DIR). Ключ — стоп и не

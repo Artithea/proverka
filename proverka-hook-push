@@ -15,6 +15,9 @@
 # выходила раньше по «нет КАЧЕСТВО.yml» — и такой репозиторий не был прикрыт
 # ничем.
 set -u
+# Пейджер git не запускается ни в одной заставе: pre-push пишет в терминал, и git log в проверках проекта открыл бы
+# less и ждал клавишу.
+export GIT_PAGER=cat PAGER=cat
 
 # Корня рабочей копии нет в bare-хранилище. Прежде здесь был exit 0 — отправка из bare уходила вовсе без
 # проверки секретов. Теперь стоп; обход — тот же видимый --no-verify.
@@ -127,8 +130,10 @@ remote_tips() (
 # везде «чисто»).
 #   --text --no-textconv  файл как есть, и «двоичный» по атрибутам;   --root  корневой коммит — с изменениями;
 #   --no-renames  переименованный файл проверяется заново (в том числе вынесенный из пути под исключением свода);
-#   --no-color --no-ext-diff  ничего лишнего и чужого в выводе.
-show_opts="--text --no-color --root --no-renames --no-ext-diff --no-textconv"
+#   --no-color --no-ext-diff  ничего лишнего и чужого в выводе;
+#   --no-show-signature  при log.showSignature=true git зовёт проверку подписи: строки её ответа ломают разбор, а
+#                        SSH-подпись без allowedSignersFile пишет «error:» — п.6 давал ЛОЖНЫЙ стоп, ключ терялся.
+show_opts="--no-show-signature --text --no-color --root --no-renames --no-ext-diff --no-textconv"
 
 # СЛИЯНИЯ. gitleaks в режиме git их не видит (зовёт git log -p без -m — слияния без изменений); -m заново
 # показал бы уже отправленное содержимое веток, а remerge пересобирает слияние и запускает драйверы слияния
@@ -260,7 +265,7 @@ secrets_check() (
     else
       range="$remote_sha..$local_sha"
       # Старого конца у нас нет (push --force поверх чужого): на ошибке git log gitleaks отвечает 0 и «[]».
-      if ! git -C "$root" cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+      if ! git -C "$root" cat-file -e "${remote_sha}^{commit}" >/dev/null 2>&1; then
         range=new
       fi
     fi
