@@ -44,6 +44,8 @@ if [ "$pipe" = 1 ]; then
   [ -n "${FAKE_PIPE_STDERR:-}" ] && printf '%s\n' "$FAKE_PIPE_STDERR" >&2
   [ -n "${FAKE_PIPE_SLEEP:-}" ] && { echo "$$" > "$FAKE_PIPE_PID"; exec sleep "$FAKE_PIPE_SLEEP"; }
 else
+  # FAKE_WAIT_FOR: основной проход отвечает только когда фоновый уже запущен (до 5 с) — иначе проба гашения слепа.
+  if [ -n "${FAKE_WAIT_FOR:-}" ]; then for _ in $(seq 50); do [ -s "$FAKE_WAIT_FOR" ] && break; sleep 0.1; done; fi
   [ -n "${FAKE_STDERR:-}" ] && printf '%s\n' "$FAKE_STDERR" >&2
   n=0; [ -n "${FAKE_CNT:-}" ] && { n=$(( $(cat "$FAKE_CNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_CNT"; }
   rc="${FAKE_RC:-0}"; report="${FAKE_REPORT-}"
@@ -170,6 +172,38 @@ gk replace "$R" "$RC"
 BL="$(printf 'k6 = "%s"\n' "$KEY" | gk hash-object -w --stdin)"   # метка на blob с ключом
 TR="$(printf '100644 blob %s\tk6.txt\n' "$BL" | gk mktree)"         # метка на дерево с таким файлом
 gk tag -a tt -m tree "$TR"; TT="$(gk rev-parse tt)"
+# п.8: слияния. Ключ появился только в самом слиянии — новым файлом (E) и в разрешении конфликта (EVM).
+gk checkout -q -b side "$B"; echo side > "$k/b.txt"; gk add b.txt; gk commit -q -m side
+gk checkout -q -b m2 "$B"; echo m > "$k/c.txt"; gk add c.txt; gk commit -q -m m2; M2="$(gk rev-parse HEAD)"
+gk merge -q --no-commit side >/dev/null 2>&1; printf 'k3 = "%s"\n' "$KEY" > "$k/evil.txt"; gk add evil.txt
+gk commit -q -m merge; E="$(gk rev-parse HEAD)"
+gk checkout -q -b d1 "$B"; echo one > "$k/a.txt"; gk commit -q -am d1
+gk checkout -q -b d2 "$B"; echo two > "$k/a.txt"; gk commit -q -am d2; DP="$(gk rev-parse HEAD)"
+gk merge -q d1 >/dev/null 2>&1; echo 'one and two' > "$k/a.txt"; gk add a.txt; gk commit -q -m resolved; DM="$(gk rev-parse HEAD)"
+gk checkout -q -b ev "$DP"; gk merge -q d1 >/dev/null 2>&1; printf 'k9 = "%s"\n' "$KEY" > "$k/a.txt"; gk add a.txt
+gk commit -q -m evil-resolved; EVM="$(gk rev-parse HEAD)"
+# Путь файла, созданного в слиянии (пустой файл, строк нет), несёт ключ.
+gk checkout -q -b mp "$M2"; gk merge -q --no-commit side >/dev/null 2>&1; : > "$k/k-$KEY.txt"; gk add "k-$KEY.txt"
+gk commit -q -m merge-path; MP="$(gk rev-parse HEAD)"
+# Слияние с тремя родителями (octopus), ключ внесён в самом слиянии.
+for o in o1 o2 o3; do gk checkout -q -b "$o" "$B"; echo "$o" > "$k/$o.txt"; gk add "$o.txt"; gk commit -q -m "$o"; done
+gk checkout -q o1; O1="$(gk rev-parse HEAD)"; gk merge -q --no-commit o2 o3 >/dev/null 2>&1
+printf 'k7 = "%s"\n' "$KEY" > "$k/octo.txt"; gk add octo.txt; gk commit -q -m octopus; OC="$(gk rev-parse HEAD)"
+# Двоичное в слиянии: --cc печатает только «Binary files … differ». bb — обе стороны правят файл с нулевым байтом,
+# в разрешении — ключ; tx — то же для .txt (стоп при *.txt -diff, контроль без него — находка); nb — новый двоичный
+# файл только в слиянии. bo — обычное слияние: двоичный файл правит одна сторона — идёт.
+gk checkout -q -b bin0 "$B"; printf 'bin\0base\n' > "$k/b.bin"; echo t > "$k/t.txt"; gk add b.bin t.txt; gk commit -q -m bin0; BN0="$(gk rev-parse HEAD)"
+gk checkout -q -b bin1 "$BN0"; printf 'bin\0one\n' > "$k/b.bin"; echo t1 > "$k/t.txt"; gk commit -q -am bin1
+gk checkout -q -b bin2 "$BN0"; printf 'bin\0two\n' > "$k/b.bin"; echo t2 > "$k/t.txt"; gk commit -q -am bin2; BN2="$(gk rev-parse HEAD)"
+gk checkout -q -b bb "$BN2"; gk merge -q bin1 >/dev/null 2>&1; printf 'bin\0k = "%s"\n' "$KEY" > "$k/b.bin"; echo t1 > "$k/t.txt"
+gk add b.bin t.txt; gk commit -q -m bb; BB="$(gk rev-parse HEAD)"
+gk checkout -q -b tx "$BN2"; gk merge -q bin1 >/dev/null 2>&1; printf 'bin\0one\n' > "$k/b.bin"; printf 't1\nk = "%s"\n' "$KEY" > "$k/t.txt"
+gk add b.bin t.txt; gk commit -q -m tx; TX="$(gk rev-parse HEAD)"
+gk checkout -q -b nb "$M2"; gk merge -q --no-commit side >/dev/null 2>&1; printf 'new\0k = "%s"\n' "$KEY" > "$k/nb.bin"; gk add nb.bin
+gk commit -q -m nb; NB="$(gk rev-parse HEAD)"
+gk checkout -q -b bo "$BN0"; echo other > "$k/o.txt"; gk add o.txt; gk commit -q -m bo; BO0="$(gk rev-parse HEAD)"
+gk merge -q bin1 >/dev/null 2>&1; BO="$(gk rev-parse HEAD)"
+[ "$(gk rev-list --parents -1 "$BO" | wc -w)" = 3 ] || { bad=$((bad+1)); echo "ПРОВАЛ: обычное слияние bo не собрано, проба слепа"; }
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 # Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
 r3="$t/r3"; git init -q -b main "$r3"
@@ -189,6 +223,17 @@ else ok=$((ok+1)); fi
 ( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" \
     FAKE_REPORT_AS_FILE=1 bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
 if [ "$got" = 1 ] && [ -z "$(find "$t" -name '-' 2>/dev/null)" ] && ! grep -rqF -- "$BODY" "$t/tmp" "$t/out"; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: gitleaks без «-» — ждали стоп и ни одного файла «-» с ключом, получили код $got: $(find "$t" -name '-' 2>/dev/null)"; fi
+
+# п.8, только подложным (нужен медленный второй проход): основной проход упал раньше — фоновый gitleaks
+# (второй проход) не живёт после выхода хука.
+rm -f "$t/ppid"
+( cd "$k" && printf 'refs/heads/m2 %s refs/heads/m2 %s\n' "$M2" "$B" | HOME="$t/home" FAKE_RC=137 FAKE_REPORT='' \
+    FAKE_PIPE_SLEEP=60 FAKE_PIPE_PID="$t/ppid" FAKE_WAIT_FOR="$t/ppid" bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
+pp="$(cat "$t/ppid" 2>/dev/null)"; alive=""
+if [ -n "$pp" ]; then for _ in $(seq 20); do kill -0 "$pp" 2>/dev/null || break; sleep 0.1; done; kill -0 "$pp" 2>/dev/null && alive=1; fi
+if [ "$got" = 1 ] && [ -n "$pp" ] && [ -z "$alive" ]; then ok=$((ok+1))
+else bad=$((bad+1)); echo "ПРОВАЛ: фоновый gitleaks после выхода хука — код $got, номер «$pp», $([ -n "$alive" ] && echo 'ЖИВ' || echo 'не запускался или погашен')"; fi
+[ -n "$alive" ] && kill "$pp" 2>/dev/null
 
 # Дальше случаи с ключом; с HOOK_TEST_GITLEAKS их проверяет настоящий gitleaks (FAKE_KEY он не читает).
 [ -n "$REAL" ] && ln -sf "$(readlink -f "$REAL")" "$t/home/.local/bin/gitleaks"
@@ -214,6 +259,29 @@ KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'отправка по адре
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'отдельный pushurl: ключ в следящей ветке, у получателя нет — стоп' "refs/heads/main $K refs/heads/main $Z" mirror "$t/empty.git"
 key 0 'ключ уже у получателя origin, отправка туда же новой веткой — идёт' "refs/heads/n2 $K refs/heads/n2 $Z" origin "$t/origin.git"
 key 0 'неизвестный старый конец, ключ уже у получателя — идёт' "refs/heads/main $K refs/heads/main 1111111111111111111111111111111111111111" origin "$t/origin.git"
+# п.8: слияния.
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ внесён в самом слиянии (новый файл) — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/m2 $E refs/heads/m2 $M2" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в разрешении конфликта, два родителя — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/ev $EVM refs/heads/ev $DP" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в имени файла, созданного в слиянии — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mp $MP refs/heads/mp $M2" origin x
+key 0 'слияние с разрешённым конфликтом без ключа — идёт' "refs/heads/d2 $DM refs/heads/d2 $DP" origin x
+key 0 'обычное слияние, двоичный файл правит одна сторона — идёт' "refs/heads/bo $BO refs/heads/bo $BO0" origin x
+# Драйвер слияния проекта не запускается, рабочая копия не меняется (remerge пересобирал слияние и звал драйвер).
+gk config merge.marker.driver "touch $k/DRIVER_RAN; cp %B %A"; echo 'a.txt merge=marker' > "$k/.gitattributes"
+st0="$(gk status --porcelain)"
+( cd "$k" && printf 'refs/heads/d2 %s refs/heads/d2 %s\n' "$DM" "$DP" | HOME="$t/home" FAKE_KEY="$KEY" bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
+if [ "$got" = 0 ] && [ ! -e "$k/DRIVER_RAN" ] && [ "$(gk status --porcelain)" = "$st0" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: драйвер слияния — ждали пропуск без маркера и без изменений рабочей копии, получили код $got, маркер: $([ -e "$k/DRIVER_RAN" ] && echo есть || echo нет)"; fi
+rm -f "$k/.gitattributes" "$k/DRIVER_RAN"; gk config --unset merge.marker.driver
+gk config log.diffMerges combined   # вид слияний из настроек проекта заслону не указ
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в слиянии при log.diffMerges=combined — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/m2 $E refs/heads/m2 $M2" origin x
+gk config --unset log.diffMerges
+[ "$(gk rev-list --parents -1 "$OC" | wc -w)" = 4 ] || { bad=$((bad+1)); echo "ПРОВАЛ: не собрано слияние с 3 родителями, проба слепа"; }
+KEY_EXPECT='3+ родителями' key 1 'слияние с 3+ родителями (octopus) — стоп' "refs/heads/o1 $OC refs/heads/o1 $O1" origin x
+KEY_EXPECT='двоичный файл' key 1 'ключ в слиянии в файл с нулевым байтом — стоп «двоичный файл»' "refs/heads/bb $BB refs/heads/bb $BN2" origin x
+KEY_EXPECT='двоичный файл' key 1 'новый двоичный файл только в слиянии — стоп «двоичный файл»' "refs/heads/nb $NB refs/heads/nb $M2" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'контроль: ключ в слиянии в .txt без -diff — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/tx $TX refs/heads/tx $BN2" origin x
+mkdir -p "$k/.git/info"; echo '*.txt -diff' > "$k/.git/info/attributes"
+KEY_EXPECT='двоичный файл' key 1 'ключ в слиянии в .txt при *.txt -diff — стоп «двоичный файл»' "refs/heads/tx $TX refs/heads/tx $BN2" origin x
+rm -f "$k/.git/info/attributes"
 # п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
 [ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
 KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x

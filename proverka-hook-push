@@ -117,6 +117,36 @@ remote_tips() (
     | awk '$2 == "commit" {printf " ^%s", $1}'
 )
 
+# СЛИЯНИЯ. gitleaks в режиме git их не видит (зовёт git log -p без -m — слияния без изменений); -m заново
+# показал бы уже отправленное содержимое веток, а remerge пересобирает слияние и запускает драйверы слияния
+# проекта (ERP: 165 с и запись в рабочую копию). Обычные коммиты — с --diff-merges=off, из слияния берётся только
+# внесённое поверх родителей: сжатый вид --cc считается по готовым деревьям, ничего не пересобирая; ни драйверов,
+# ни textconv. merge_awk печатает заголовки «diff --cc <путь>» (путь файла, созданного в слиянии, тоже может нести
+# ключ) и строки, добавленные хотя бы к одному родителю и ни у одного не удалённые: приставка из двух знаков
+# [ +] с «+» (слияния с 3+ родителями — стоп, приставка всегда из двух). --cc НЕ слушается --text: двоичный файл,
+# -diff в атрибутах, diff.<драйвер>.binary дают в слиянии только «Binary files … differ», и ключ, добавленный в
+# самом слиянии, до gitleaks не дошёл бы — тогда код 3, стоп. Файл, взятый в слиянии от одного из родителей,
+# --cc не показывает вовсе: обычное слияние с двоичным файлом не стопорится.
+merge_opts="--merges --cc -p -U0 --no-ext-diff --no-textconv --no-color"
+merge_awk='/^C [0-9a-f]+$/ { s = 0; next }
+/^diff --cc / { s = 1; print; next }
+s && /^Binary files / { exit 3 }
+/^@@@ / { if (s) s = 2; next }
+s == 2 { p = substr($0, 1, 2); if (p ~ /^[ +][ +]$/ && p ~ /\+/) print substr($0, 3) }'
+
+# pipe_input: то, что gitleaks в режиме git не видит, — потоком на stdout для второго прохода (--pipe).
+# Содержимое не проходит через $(…) (теряет NUL); код каждого звена проверяется. Код ≠ 0 — сбой звена,
+# 3 — двоичный файл в слиянии.
+pipe_input() {
+  set -o pipefail
+  # shellcheck disable=SC2086 # диапазон намеренно делится на слова
+  git -C "$root" log $merge_opts --format='C %H' $range | LC_ALL=C awk "$merge_awk"
+  local ps=("${PIPESTATUS[@]}")
+  [ "${ps[1]}" = 0 ] || return "${ps[1]}"
+  [ "${ps[0]}" = 0 ] || return 1
+  return 0
+}
+
 # Подоболочка: trap, временный каталог и GIT_NO_REPLACE_OBJECTS не выходят за заставу секретов.
 secrets_check() (
   # refs/replace: обычное чтение git подменяет объекты, а получателю уходит исходный — проверять его.
@@ -144,8 +174,11 @@ secrets_check() (
   fi
 
   # Свой каталог (mktemp -d — права 0700) удаляется при любом выходе из заставы; INT/TERM/HUP — через выход.
+  # Фоновый второй проход ($bg) гасится там же: его звенья — прямые потомки фоновой подоболочки, а timeout
+  # передаёт TERM самому gitleaks. После wait $bg пуст — чужой процесс с тем же номером не задет.
+  bg=""
   tmpd="$(mktemp -d)" || { echo "🔴 Заслон на секреты: не создан временный каталог — отправка остановлена"; return 1; }
-  trap 'rm -rf -- "${tmpd:?}"' EXIT
+  trap 'if [ -n "$bg" ]; then pkill -TERM -P "$bg"; kill -TERM "$bg"; fi 2>/dev/null; rm -rf -- "${tmpd:?}"' EXIT
   trap 'exit 1' INT TERM HUP
 
   local zero_re='^0*$'
@@ -196,9 +229,31 @@ secrets_check() (
       return 1
     fi
 
+    # Слияния с 3+ родителями (octopus) заслон не разбирает: ключ, внесённый в таком слиянии, прошёл бы.
+    local octo
+    # shellcheck disable=SC2086
+    if ! octo="$(git -C "$root" rev-list --min-parents=3 $range 2>/dev/null)"; then
+      echo "🔴 Заслон на секреты: git не проверил диапазон на слияния с 3+ родителями ($where) — отправка остановлена"
+      return 1
+    fi
+    if [ -n "$octo" ]; then
+      echo "🔴 Заслон на секреты: слияние с 3+ родителями (${octo:0:8}) не проверяется — разбейте его на обычные слияния ($where) — отправка остановлена"
+      return 1
+    fi
+
+    # Второй проход — gitleaks --pipe по pipe_input, в фоне: на 300 коммитах он стоит почти столько же, сколько
+    # основной (THE A OS: 4,9 с против 5,5 с). Итог прошлой ссылки не должен читаться как итог этой.
+    rm -f -- "$tmpd/st2" "$tmpd/sum2"
+    ( cd "$tmpd" || exit 1
+      set -o pipefail
+      pipe_input | timeout 180 "$gitleaks_bin" detect --pipe "${gl_opts[@]}" 2>"$tmpd/log2" \
+        | python3 -I -S -c "$report_py" > "$tmpd/sum2" 2>/dev/null
+      echo "${PIPESTATUS[*]}" > "$tmpd/st2" ) &
+    bg=$!
+
     # Отчёт — по трубе в разбор, итог разбора (правило, коммит, строка) — в $tmpd/sum.
     ( cd "$tmpd" && exec timeout 180 "$gitleaks_bin" detect \
-        --source "$root" --log-opts "$range" "${gl_opts[@]}" 2>"$tmpd/log" ) \
+        --source "$root" --log-opts "--diff-merges=off $range" "${gl_opts[@]}" 2>"$tmpd/log" ) \
       | python3 -I -S -c "$report_py" > "$tmpd/sum" 2>/dev/null
     st=("${PIPESTATUS[@]}")
     verdict "$tmpd/sum" "${st[0]}" "${st[1]}" "$where" "$tmpd/log" || return 1
@@ -206,6 +261,28 @@ secrets_check() (
       found=$((found + found_n))
       echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в том, что отправляется ($where): $found_n шт."
       tail -n +2 "$tmpd/sum"
+    fi
+
+    # Итог второго прохода: коды звеньев «вход gitleaks разбор».
+    wait "$bg"; bg=""
+    local p_in p_gl p_py
+    if ! read -r p_in p_gl p_py < "$tmpd/st2"; then
+      echo "🔴 Заслон на секреты: второй проход (слияния) не завершился ($where) — отправка остановлена"
+      return 1
+    fi
+    if [ "$p_in" = "3" ]; then
+      echo "🔴 Заслон на секреты: в слиянии двоичный файл (или файл с -diff в атрибутах) — сжатый вид его содержимое не показывает, такое слияние заслон не проверяет ($where) — отправка остановлена"
+      return 1
+    fi
+    if [ "$p_in" != "0" ]; then
+      echo "🔴 Заслон на секреты: git не отдал изменения слияний ($where, код $p_in) — отправка остановлена"
+      return 1
+    fi
+    verdict "$tmpd/sum2" "$p_gl" "$p_py" "слияния, $where" "$tmpd/log2" || return 1
+    if [ "$found_n" -gt 0 ]; then
+      found=$((found + found_n))
+      echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в слияниях ($where): $found_n шт."
+      tail -n +2 "$tmpd/sum2"
     fi
   done
 
