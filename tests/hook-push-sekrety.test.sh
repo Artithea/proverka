@@ -116,7 +116,9 @@ cp "$t/rules.bak" "$t/home/.config/gitleaks/gitleaks.toml"
 unk=1111111111111111111111111111111111111111
 got=$( cd "$t/repo" && printf 'refs/heads/main %s refs/heads/main %s\n' "$sha" "$unk" \
   | HOME="$t/home" FAKE_RC=0 FAKE_REPORT='[]' FAKE_LOG="$t/log" bash "$HOOK" origin x >/dev/null 2>&1; echo $? )
-if [ "$got" = 0 ] && grep -q -- "$sha --not --remotes" "$t/log" 2>/dev/null; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: неизвестный старый конец — ждали проверку «$sha --not --remotes» и пропуск, получили код $got, диапазоны: $(tr '\n' ' ' < "$t/log" 2>/dev/null)"; fi
+# п.7: «уже у получателя» — по git ls-remote адреса $2 (здесь «x» — не отвечает): проверяется вся история от нового
+# конца, без неизвестного старого и без локальных следящих веток (--not --remotes).
+if [ "$got" = 0 ] && grep -q -- "$sha" "$t/log" 2>/dev/null && ! grep -q -- "$unk" "$t/log" && ! grep -q -- '--remotes' "$t/log"; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: неизвестный старый конец — ждали проверку от «$sha» без «$unk» и без --remotes и пропуск, получили код $got, диапазоны: $(tr '\n' ' ' < "$t/log" 2>/dev/null)"; fi
 # Две ветки в одной отправке: первая чистая (0, «[]»), на второй прибор убит (137) — заслон обязан стоять.
 git -C "$t/repo" branch -q b2
 got=$( cd "$t/repo" && printf 'refs/heads/main %s refs/heads/main 0000000000000000000000000000000000000000\nrefs/heads/b2 %s refs/heads/b2 0000000000000000000000000000000000000000\n' "$sha" "$sha" \
@@ -157,6 +159,10 @@ for r in origin public empty; do git init -q --bare "$t/$r.git"; done
 gk remote add origin "$t/origin.git"; gk remote add public "$t/public.git"
 echo base > "$k/a.txt"; gk add a.txt; gk commit -q -m base; B="$(gk rev-parse HEAD)"
 gk checkout -q -b ign "$B"; printf 'k4 = "%s"\n' "$KEY" > "$k/s4.txt"; gk add s4.txt; gk commit -q -m ign; IG="$(gk rev-parse HEAD)"
+gk checkout -q main; printf 'k = "%s"\n' "$KEY" > "$k/s.txt"; gk add s.txt; gk commit -q -m key; K="$(gk rev-parse HEAD)"
+gk push -q origin "$K:refs/heads/main"   # ключ уже лежит у получателя origin — хранилище было закрытым
+# Отдельный pushurl: следящая ветка mirror/main несёт K, а отправка идёт в пустое хранилище.
+gk remote add mirror "$t/origin.git"; gk config remote.mirror.pushurl "$t/empty.git"; gk update-ref refs/remotes/mirror/main "$K"
 # Замена объекта: R несёт ключ, refs/replace подменяет его чистым RC — получателю уйдёт R.
 gk checkout -q -b rep "$B"; printf 'k5 = "%s"\n' "$KEY" > "$k/s5.txt"; gk add s5.txt; gk commit -q -m rep; R="$(gk rev-parse HEAD)"
 gk checkout -q -b repc "$B"; echo clean > "$k/s5.txt"; gk add s5.txt; gk commit -q -m rep; RC="$(gk rev-parse HEAD)"
@@ -202,6 +208,12 @@ KEY_EXPECT='не на коммит' key 1 'метка на blob с ключом 
 KEY_EXPECT='не на коммит' key 1 'аннотированная метка на дерево — стоп «не на коммит»' "refs/tags/tt $TT refs/tags/tt $Z" origin x
 # п.5: bare
 KEY_EXPECT='bare' keyd "$t/bare.git" 1 'отправка из bare-хранилища — стоп «bare»' "refs/heads/ign $IG refs/heads/ign $Z" public "$t/public.git"
+# п.7: «уже у получателя» — по ls-remote адреса отправки, а не по локальным следящим веткам.
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ уже в origin, отправка в другое удалённое — стоп' "refs/heads/main $K refs/heads/main $Z" public "$t/public.git"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'отправка по адресу без имени удалённого (не отвечает) — стоп' "refs/heads/main $K refs/heads/main $Z" "$t/x.git" "$t/x.git"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'отдельный pushurl: ключ в следящей ветке, у получателя нет — стоп' "refs/heads/main $K refs/heads/main $Z" mirror "$t/empty.git"
+key 0 'ключ уже у получателя origin, отправка туда же новой веткой — идёт' "refs/heads/n2 $K refs/heads/n2 $Z" origin "$t/origin.git"
+key 0 'неизвестный старый конец, ключ уже у получателя — идёт' "refs/heads/main $K refs/heads/main 1111111111111111111111111111111111111111" origin "$t/origin.git"
 # п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
 [ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
 KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x

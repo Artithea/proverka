@@ -101,6 +101,22 @@ verdict() {
   return 0
 }
 
+# Протокол pre-push: $1 — имя удалённого (или адрес), $2 — адрес, куда идёт отправка.
+remote_url="${2:-}"
+
+# remote_tips: концы веток и меток у ПОЛУЧАТЕЛЯ (git ls-remote по адресу отправки), которые есть у нас, —
+# строкой « ^sha …». Локальные refs/remotes для этого не годятся: отправка в другое удалённое, по адресу без
+# имени, отдельный pushurl или устаревшая следящая ветка — и коммит с ключом считался «уже там», хотя у
+# получателя его нет. Код ≠ 0 — получатель не ответил за 30 с, адреса нет или упало звено.
+remote_tips() (
+  set -o pipefail
+  case "$remote_url" in ''|-*) exit 1;; esac
+  GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote --heads --tags -- "$remote_url" 2>/dev/null \
+    | awk '{print $1}' | sort -u \
+    | git -C "$root" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null \
+    | awk '$2 == "commit" {printf " ^%s", $1}'
+)
+
 # Подоболочка: trap, временный каталог и GIT_NO_REPLACE_OBJECTS не выходят за заставу секретов.
 secrets_check() (
   # refs/replace: обычное чтение git подменяет объекты, а получателю уходит исходный — проверять его.
@@ -133,7 +149,7 @@ secrets_check() (
   trap 'exit 1' INT TERM HUP
 
   local zero_re='^0*$'
-  local found=0 refno=0 where st
+  local found=0 refno=0 where st tips="" tips_state=""
 
   # Протокол pre-push: на входе строки «<своя ветка> <свой sha> <там ветка> <там sha>».
   while read -r local_ref local_sha remote_ref remote_sha; do
@@ -152,14 +168,27 @@ secrets_check() (
 
     local range
     if printf '%s' "${remote_sha:-0}" | grep -qE "$zero_re"; then
-      # Ветки там ещё нет: берём то, чего нет ни в одной отслеживаемой ветке.
-      range="$local_sha --not --remotes"
+      # Ветки там ещё нет.
+      range=new
     else
       range="$remote_sha..$local_sha"
       # Старого конца у нас нет (push --force поверх чужого): на ошибке git log gitleaks отвечает 0 и «[]».
       if ! git -C "$root" cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-        range="$local_sha --not --remotes"
+        range=new
       fi
+    fi
+    # Новая ветка или неизвестный старый конец: «уже у получателя» — то, что достижимо от его веток и меток по
+    # git ls-remote адреса отправки; получатель не ответил — проверяется вся история отправляемого.
+    if [ "$range" = new ]; then
+      if [ -z "$tips_state" ]; then
+        if tips="$(remote_tips)"; then
+          tips_state=ok
+        else
+          tips_state=no; tips=""
+          echo "ℹ️  получатель не ответил на git ls-remote — заслон проверяет всю историю отправляемого"
+        fi
+      fi
+      range="$local_sha$tips"
     fi
     # shellcheck disable=SC2086 # диапазон намеренно делится на слова, как в --log-opts
     if ! git -C "$root" rev-list $range >/dev/null 2>&1; then
