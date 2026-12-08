@@ -17,6 +17,10 @@
 set -u
 
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+# Каталог git — тот же, что у самой отправки (в связанной копии git передаёт хуку GIT_DIR).
+gd="$(git rev-parse --absolute-git-dir 2>/dev/null)"
+# Протокол pre-push: $1 — имя удалённого (или адрес, если отправляют по адресу без имени), $2 — адрес.
+remote_name="${1:-}"
 
 # ═══ ЗАСТАВА 1: СЕКРЕТЫ ═══════════════════════════════════════════════════
 # В испытании на подложных ключах встроенные правила gitleaks поймали 2 из 6.
@@ -25,6 +29,80 @@ root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 # Поэтому свой свод правил тут обязателен, «из коробки» недостаточно.
 gitleaks_bin=~/.local/bin/gitleaks
 gitleaks_cfg=~/.config/gitleaks/gitleaks.toml
+
+# ЗНАЧЕНИЕ КЛЮЧА НЕ ПЕЧАТАЕТСЯ И НЕ ПИШЕТСЯ НА ДИСК. --redact в gitleaks 8.30 прячет только
+# «секрет» правила: у правила с группой, которая не весь ключ (sk-(ant|a)-…), тело ключа остаётся
+# в поле Match отчёта. Поэтому отчёт идёт не в файл, а в память: /dev/stdout → переменная → python
+# по трубе (не аргументом — аргументы видны в списке процессов). Печатаются только правило, файл,
+# строка и коммит; куски Match/Secret от 8 знаков, если встретились в них, закрываются «***»,
+# непечатаемые знаки (перевод строки, управляющие последовательности) — «?».
+report_py="$(cat <<'PY'
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    d = None
+if not isinstance(d, list) or not all(isinstance(f, dict) for f in d):
+    print("bad"); sys.exit()
+print(len(d))
+for f in d[:10]:
+    hide = {p for k in ("Match", "Secret", "Line")
+            for p in str(f.get(k) or "").split("REDACTED") if len(p.strip()) >= 8}
+    s = f"     · {f.get('RuleID', '?')} — {f.get('File') or 'текст коммита или метки'}:{f.get('StartLine', '?')}"
+    if f.get("Commit"):
+        s += f" (коммит {str(f['Commit'])[:8]})"
+    for p in sorted(hide, key=len, reverse=True):
+        s = s.replace(p, "***")
+    print("".join(c if c.isprintable() else "?" for c in s))
+PY
+)"
+
+# .gitleaksignore и пометки gitleaks:allow из проекта НЕ действуют. gitleaks читает .gitleaksignore
+# из --source и из -i (по умолчанию «.» — корень проекта, даже неотслеживаемый файл), и запись
+# «файл:правило:строка» глушит находку и в новых коммитах; пометка gitleaks:allow переживает замену
+# тестового значения на настоящее. Поэтому --source — каталог git, -i — /dev/null, флаг
+# --ignore-gitleaks-allow. Исключения — только в своём своде правил.
+run_gitleaks() {
+  GIT_DIR="$gd" timeout 180 "$gitleaks_bin" detect "$@" \
+    --source "$gd" --gitleaks-ignore-path /dev/null --ignore-gitleaks-allow \
+    --config "$gitleaks_cfg" --redact --no-banner \
+    --report-format json --report-path /dev/stdout 2>/dev/null
+}
+
+# read_report <отчёт> <код gitleaks> <где>: rep_n — число находок, rep_lines — строки для показа;
+# код 1 — заслон не отработал (сообщение уже напечатано). ЗАКРЫТО ПРИ ПОЛОМКЕ:
+# gitleaks отвечает 0 «чисто» или 1 «найдено»; всё прочее — сбой прибора (убит ограничителем
+# памяти — 137, неподдерживаемое выражение в своде — 2 и т.п.). Сбой с пустым отчётом раньше
+# читался как «секретов нет» — и отправка шла. Свод с ошибкой разбора даёт код 1 без отчёта.
+# Отчёт обязан читаться: «не прочитан» — не «чисто». При коде 1 в нём должна быть хоть одна находка.
+read_report() {
+  local out="$1" rc="$2" where="$3" summary
+  rep_n=0; rep_lines=""
+  if [ "$rc" = "124" ]; then
+    echo "🔴 Заслон на секреты не уложился в 3 минуты ($where) — отправка остановлена"
+    return 1
+  fi
+  if [ "$rc" != "0" ] && [ "$rc" != "1" ]; then
+    echo "🔴 Заслон на секреты не отработал ($where, gitleaks код $rc) — отправка остановлена"
+    return 1
+  fi
+  if [ -n "$out" ]; then
+    summary="$(printf '%s' "$out" | python3 -c "$report_py" 2>/dev/null)"
+    rep_n="${summary%%$'\n'*}"
+    case "$rep_n" in
+      ''|*[!0-9]*)
+        rep_n=0
+        echo "🔴 Заслон на секреты: отчёт gitleaks не прочитан ($where, код $rc) — отправка остановлена"
+        return 1;;
+    esac
+    [ "$summary" = "$rep_n" ] || rep_lines="${summary#*$'\n'}"
+  fi
+  if [ "$rc" = "1" ] && [ "$rep_n" -eq 0 ]; then
+    echo "🔴 Заслон на секреты: gitleaks сообщил о находке, а отчёт пуст ($where) — отправка остановлена"
+    return 1
+  fi
+  return 0
+}
 
 secrets_check() {
   # ЗАКРЫТО ПРИ ПОЛОМКЕ. Нет прибора или свода правил — отправку НЕ пропускаем.
@@ -46,11 +124,23 @@ secrets_check() {
     echo "   Вернуть файл или осознанно обойти: git push --no-verify"
     return 1
   fi
+  if [ -z "$gd" ]; then
+    echo "🔴 Заслон на секреты не может отработать: git не назвал каталог хранилища"
+    return 1
+  fi
 
   local zero_re='^0*$'
   local found=0
-  local report
-  report="$(mktemp -t gitleaks-push-XXXXXX.json)"
+  # «Уже лежит там» — только то, что есть на ЭТОМ удалённом. Прежде исключалось всё, что есть в
+  # любом удалённом (--not --remotes): история из origin уезжала в новое зеркало непроверенной.
+  # Отправка по адресу без имени — проверяется вся отправляемая история.
+  local not_there=""
+  case "$remote_name" in
+    ''|*[!A-Za-z0-9._/-]*) ;;
+    *) if git -C "$root" config --get "remote.$remote_name.url" >/dev/null 2>&1; then
+         not_there=" --not --remotes=$remote_name"
+       fi;;
+  esac
 
   # Протокол pre-push: на входе строки «<своя ветка> <свой sha> <там ветка> <там sha>».
   while read -r local_ref local_sha remote_ref remote_sha; do
@@ -60,71 +150,55 @@ secrets_check() {
 
     local range
     if printf '%s' "${remote_sha:-0}" | grep -qE "$zero_re"; then
-      # Ветки там ещё нет: берём то, чего нет ни в одной отслеживаемой ветке.
-      range="$local_sha --not --remotes"
+      # Ветки там ещё нет: берём то, чего нет на этом удалённом.
+      range="$local_sha$not_there"
     else
       range="$remote_sha..$local_sha"
       # Старого конца у нас нет (push --force поверх чужого): на ошибке git log gitleaks отвечает 0 и «[]».
-      if ! git -C "$root" cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-        range="$local_sha --not --remotes"
+      if ! GIT_DIR="$gd" git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+        range="$local_sha$not_there"
       fi
     fi
     # shellcheck disable=SC2086 # диапазон намеренно делится на слова, как в --log-opts
-    if ! git -C "$root" rev-list $range >/dev/null 2>&1; then
+    if ! GIT_DIR="$gd" git rev-list $range >/dev/null 2>&1; then
       echo "🔴 Заслон на секреты: git не разобрал диапазон $range на $local_ref — отправка остановлена"
-      rm -f "$report"; return 1
-    fi
-    : > "$report"   # отчёт прошлой ветки не должен читаться как ответ этой
-
-    # --redact: значения ключей НЕ печатаются никогда, только где и какое правило.
-    timeout 180 "$gitleaks_bin" detect \
-      --source "$root" --config "$gitleaks_cfg" \
-      --log-opts "$range" --redact --no-banner \
-      --report-format json --report-path "$report" >/dev/null 2>&1
-    local rc=$?
-
-    if [ "$rc" = "124" ]; then
-      echo "🔴 Заслон на секреты не уложился в 3 минуты на $local_ref — отправка остановлена"
-      rm -f "$report"; return 1
-    fi
-    # gitleaks отвечает 0 «чисто» или 1 «найдено»; всё прочее — сбой прибора (убит
-    # ограничителем памяти — 137, неподдерживаемое выражение в своде — 2 и т.п.). Сбой с пустым
-    # отчётом раньше читался как «секретов нет» — и отправка шла. Закрыто при поломке и здесь.
-    # Свод с ошибкой разбора даёт код 1 без отчёта — его ловит проверка отчёта ниже.
-    if [ "$rc" != "0" ] && [ "$rc" != "1" ]; then
-      echo "🔴 Заслон на секреты не отработал на $local_ref (gitleaks код $rc) — отправка остановлена"
-      rm -f "$report"; return 1
+      return 1
     fi
 
-    # Отчёт обязан читаться: «не прочитан» — не «чисто». При коде 1 в нём должна быть хоть одна находка.
-    local n
-    n="$(python3 -c "import json,sys;d=json.load(open(sys.argv[1]));print(len(d) if isinstance(d,list) else 'bad')" "$report" 2>/dev/null)"
-    case "$n" in
-      ''|*[!0-9]*)
-        if [ "$rc" = "1" ] || [ -s "$report" ]; then
-          echo "🔴 Заслон на секреты: отчёт gitleaks не прочитан на $local_ref (код $rc) — отправка остановлена"
-          rm -f "$report"; return 1
-        fi
-        n=0;;
-    esac
-    if [ "$rc" = "1" ] && [ "$n" -eq 0 ]; then
-      echo "🔴 Заслон на секреты: gitleaks сообщил о находке, а отчёт пуст на $local_ref — отправка остановлена"
-      rm -f "$report"; return 1
+    # Изменения файлов. -m: без него git log -p не показывает изменений слияний, и ключ, внесённый
+    # в самом слиянии (при разрешении конфликта), gitleaks не видит.
+    local out rc
+    out="$(run_gitleaks --log-opts "-m $range")"; rc=$?
+    read_report "$out" "$rc" "$local_ref" || return 1
+    if [ "$rep_n" -gt 0 ]; then
+      found=$((found + rep_n))
+      echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в том, что отправляется ($local_ref): $rep_n шт."
+      printf '%s\n' "$rep_lines"
     fi
 
-    if [ "$n" -gt 0 ]; then
-        found=$((found + n))
-        echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в том, что отправляется ($local_ref): $n шт."
-        python3 - "$report" <<'PY' 2>/dev/null
-import json, sys
-for f in json.load(open(sys.argv[1]))[:10]:
-    print(f"     · {f.get('RuleID','?')} — {f.get('File','?')}:{f.get('StartLine','?')}"
-          f" (коммит {str(f.get('Commit',''))[:8]})")
-PY
+    # Тексты коммитов и аннотированных меток уезжают вместе с ними, а gitleaks в режиме git их не читает.
+    local texts obj i=0
+    # shellcheck disable=SC2086
+    if ! texts="$(GIT_DIR="$gd" git log --format=%B $range 2>/dev/null)"; then
+      echo "🔴 Заслон на секреты: git не отдал тексты коммитов $range на $local_ref — отправка остановлена"
+      return 1
     fi
+    obj="$local_sha"
+    while [ "$i" -lt 10 ] && [ "$(GIT_DIR="$gd" git cat-file -t "$obj" 2>/dev/null)" = "tag" ]; do
+      texts="$texts"$'\n'"$(GIT_DIR="$gd" git cat-file tag "$obj")"
+      obj="$(GIT_DIR="$gd" git cat-file tag "$obj" | sed -n '1s/^object //p')"
+      i=$((i + 1))
+    done
+    out="$(printf '%s\n' "$texts" | run_gitleaks --pipe)"; rc=$?
+    read_report "$out" "$rc" "тексты коммитов и меток, $local_ref" || return 1
+    if [ "$rep_n" -gt 0 ]; then
+      found=$((found + rep_n))
+      echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в текстах коммитов или меток ($local_ref): $rep_n шт. Смотреть: git log --format=%B $range"
+      printf '%s\n' "$rep_lines"
+    fi
+    out=""; texts=""
   done
 
-  rm -f "$report"
   [ "$found" -gt 0 ] && return 1
   return 0
 }
