@@ -87,7 +87,10 @@ read_report() {
     return 1
   fi
   if [ -n "$out" ]; then
-    summary="$(printf '%s' "$out" | python3 -c "$report_py" 2>/dev/null)"
+    # -I -S: хук идёт в корне отправляемого хранилища, а python3 -c ставит текущий каталог первым в
+    # sys.path — json.py оттуда исполнился бы внутри заслона. -I: ни текущего каталога, ни PYTHON*,
+    # ни пользовательских пакетов; -S: без site и его .pth. Нужны только json и sys из стандартной.
+    summary="$(printf '%s' "$out" | python3 -I -S -c "$report_py" 2>/dev/null)"
     rep_n="${summary%%$'\n'*}"
     case "$rep_n" in
       ''|*[!0-9]*)

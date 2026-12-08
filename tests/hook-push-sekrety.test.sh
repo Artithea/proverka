@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Заслон на секреты в proverka-hook-push. Закрыт при поломке: сбой gitleaks, пустой или нечитаемый отчёт —
-# отправка стоит; чистый ответ — идёт. Значение ключа не попадает ни в ответ хука, ни на диск. Ключ не
+# отправка стоит; чистый ответ — идёт. Значение ключа не попадает ни в ответ хука, ни на диск; json.py из
+# корня хранилища внутри хука не исполняется. Ключ не
 # проходит в обход: в другое удалённое, в слиянии, с пометкой gitleaks:allow, через .gitleaksignore, в тексте
 # коммита или метки. Подложный gitleaks и свод правил — во временном HOME; ключ выдуманный и собирается при
 # запуске (целиком в тексте теста его нет). Запуск: bash tests/hook-push-sekrety.test.sh [путь к хуку]
@@ -158,7 +159,20 @@ key 1 'ключ с пометкой gitleaks:allow — стоп' "refs/heads/all
 printf 's4.txt:t-anthropic:1\n' > "$k/.gitleaksignore"   # запись без коммита глушит находку и в новых коммитах
 key 1 '.gitleaksignore в проекте — стоп всё равно' "refs/heads/ign $IG refs/heads/ign $B" origin x
 rm -f "$k/.gitleaksignore"
+echo '*.txt -diff' > "$k/.gitattributes"   # git log -p в рабочей копии прячет такие файлы от gitleaks
+key 1 '.gitattributes с -diff в проекте — стоп всё равно' "refs/heads/ign $IG refs/heads/ign $B" origin x
+rm -f "$k/.gitattributes"
 key 1 'ключ в тексте коммита — стоп' "refs/heads/msg $MS refs/heads/msg $B" origin x
 key 1 'ключ в тексте аннотированной метки — стоп' "refs/tags/t1 $TG refs/tags/t1 $Z" origin x
+# Подмена модуля: хук идёт в корне отправляемого хранилища; json.py оттуда не должен исполниться внутри
+# заслона (python3 -I), а отчёт — прочитаться настоящим json: стоп именно по находке.
+printf 'open(%s, "w").write("исполнен")\nraise SystemExit(0)\n' "'$t/marker'" > "$k/json.py"
+( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" \
+    bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
+if [ -e "$t/marker" ]; then bad=$((bad+1)); echo "ПРОВАЛ: json.py из корня хранилища исполнился внутри хука (код $got)"
+elif [ "$got" != 1 ] || ! grep -q 'НАЙДЕНЫ СЕКРЕТЫ' "$t/out" || grep -qF -- "$BODY" "$t/out"; then
+  bad=$((bad+1)); echo "ПРОВАЛ: json.py в корне хранилища — ждали стоп по находке, получили код $got"
+else ok=$((ok+1)); fi
+rm -f "$k/json.py" "$t/marker"
 echo "hook-push секреты: верно $ok, неверно $bad${REAL:+ (случаи с ключом — настоящим gitleaks $REAL)}"
 [ "$bad" = 0 ]
