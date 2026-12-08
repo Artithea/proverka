@@ -431,6 +431,10 @@ key 0 'обычное слияние main в ветку — идёт' "refs/head
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'новый пустой файл, имя — ключ — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/en $EN refs/heads/en $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл переименован в имя с ключом — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/rn $RNK refs/heads/rn $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл слияния, имя с ключом и не-ASCII — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mq $MQ refs/heads/mq $M2" origin x
+# Круг 2, п.5: cat-file отвечает «missing» или чужим типом — текст коммита не проверен, стоп (диапазон чистый:
+# без проверки заголовков отправка ушла бы).
+KEY_EXPECT='не найден или не коммит' GITWRAP=batch-missing PATH="$t/gitwrap:$PATH" key 1 'cat-file --batch-check: missing — стоп' "refs/heads/mo $MO1 refs/heads/mo $B" origin x
+KEY_EXPECT='не найден или не коммит' GITWRAP=batch-blob PATH="$t/gitwrap:$PATH" key 1 'cat-file --batch-check: тип blob вместо commit — стоп' "refs/heads/mo $MO1 refs/heads/mo $B" origin x
 # Круг 2, п.3: при log.showSignature=true git log зовёт проверку подписи; SSH-подпись без allowedSignersFile пишет
 # «error:» — прежде ложный стоп, а ключ подписанного коммита gitleaks терял.
 gk config log.showSignature true; gk config gpg.format ssh

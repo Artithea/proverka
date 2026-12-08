@@ -175,6 +175,13 @@ pipe_input() {
   git -C "$root" log --no-show-signature --format='%an <%ae>%n%cn <%ce>%n%B' $range || return 1
   # Сырые объекты коммитов: заголовки, которых нет в выборке выше (mergetag, gpgsig, encoding и любые лишние).
   # Выборка остаётся: при encoding не UTF-8 git log перекодирует текст, а сырой объект — нет.
+  # Сначала заголовки: каждая запись — коммит, и он есть. cat-file на недостающий объект отвечает «<oid> missing» и
+  # идёт дальше с кодом 0 — такой коммит ушёл бы без текста. «missing» или чужой тип — код 4, стоп.
+  # shellcheck disable=SC2086
+  git -C "$root" rev-list $range | git -C "$root" cat-file --batch-check | LC_ALL=C awk '$2 != "commit" { bad = 1 } END { exit bad ? 4 : 0 }'
+  local cs=("${PIPESTATUS[@]}")
+  [ "${cs[2]}" = 0 ] || return "${cs[2]}"
+  [ "${cs[0]}" = 0 ] && [ "${cs[1]}" = 0 ] || return 1
   # shellcheck disable=SC2086
   git -C "$root" rev-list $range | git -C "$root" cat-file --batch
   local rs=("${PIPESTATUS[@]}")
@@ -380,6 +387,10 @@ secrets_check() (
     fi
     if [ "$p_in" = "3" ]; then
       echo "🔴 Заслон на секреты: в слиянии двоичный файл (или файл с -diff в атрибутах) — сжатый вид его содержимое не показывает, такое слияние заслон не проверяет ($where) — отправка остановлена"
+      return 1
+    fi
+    if [ "$p_in" = "4" ]; then
+      echo "🔴 Заслон на секреты: объект из отправляемого не найден или не коммит (cat-file: missing) — его текст не проверен ($where) — отправка остановлена"
       return 1
     fi
     if [ "$p_in" != "0" ]; then
