@@ -360,6 +360,22 @@ key 0 'коммит только меняет права — идёт' "refs/hea
 key 0 'пустой коммит — идёт' "refs/heads/mo $MO refs/heads/mo $MO1" origin x
 key 0 'переименование чистого файла — идёт' "refs/heads/mv $MV refs/heads/mv $B" origin x
 key 0 'обычное слияние main в ветку — идёт' "refs/heads/feat $FE refs/heads/feat $FE0" origin x
+# Настоящая отправка git push: хук получает от git его окружение (в связанной копии — GIT_DIR). Ключ — стоп и не
+# уехал; чистое — уехало. Из основной копии и из связанной.
+mkdir -p "$t/hooks"; printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$HOOK" > "$t/hooks/pre-push"; chmod +x "$t/hooks/pre-push"
+git init -q --bare "$t/real.git"
+push_check() { # push_check <каталог> <ожидаемый код> <описание> <что отправить>
+  local dir="$1" want="$2" what="$3" spec="$4" got
+  ( cd "$dir" && HOME="$t/home" FAKE_KEY="$KEY" git -c core.hooksPath="$t/hooks" push -q "$t/real.git" "$spec" >"$t/out" 2>&1 ); got=$?
+  if grep -qF -- "$BODY" "$t/out"; then bad=$((bad+1)); echo "ПРОВАЛ: $what — значение ключа в ответе"
+  elif [ "$got" = "$want" ] && { [ "$want" = 0 ] || grep -q 'НАЙДЕНЫ СЕКРЕТЫ' "$t/out"; }; then ok=$((ok+1))
+  else bad=$((bad+1)); echo "ПРОВАЛ: $what — ждали $want, получили $got: $(grep '🔴' "$t/out" | head -1)"; fi
+}
+push_check "$k" 0 'git push из основной копии, чистое — уехало' "$B:refs/heads/clean"
+push_check "$k" 1 'git push из основной копии, ключ — стоп' "$IG:refs/heads/ign"
+push_check "$t/wt" 1 'git push из связанной копии, ключ — стоп' "$WT:refs/heads/wtk"
+push_check "$t/wt" 0 'git push из связанной копии, чистое — уехало' "$B:refs/heads/wtclean"
+[ -z "$(git -C "$t/real.git" for-each-ref --format=x refs/heads/ign refs/heads/wtk)" ] || { bad=$((bad+1)); echo "ПРОВАЛ: коммит с ключом уехал при настоящей отправке"; }
 # п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
 [ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
 KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x
