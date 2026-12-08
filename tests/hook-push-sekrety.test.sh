@@ -51,8 +51,10 @@ else
 fi
 if [ -n "${FAKE_KEY:-}" ]; then
   if [ "$pipe" = 0 ]; then
+    # Ошибки внутреннего git — в журнал с «ERR [git] », как у настоящего (файл — в текущем каталоге и сразу удаляется).
     # shellcheck disable=SC2086
-    patch="$(git -C "$src" log -p -U0 --format='C %H' $opts 2>/dev/null)"
+    patch="$(git -C "$src" log -p -U0 --format='C %H' $opts 2>.fake-git-err)"
+    sed 's/^/ERR [git] /' .fake-git-err >&2; rm -f .fake-git-err
     input="$(printf '%s\n' "$patch" | awk '/^C [0-9a-f]+$/{g=0; next} /^diff --git /{g=1; next} /^diff --(cc|combined) /{g=0; next} g && /^\+/ && !/^\+\+\+ /')"
   fi
   hits="$(printf '%s\n' "$input" | grep -F -- "$FAKE_KEY")"
@@ -99,6 +101,12 @@ check 1 0   '{"a":1}' 'код 0, отчёт не список — стоп'
 check 1 1   "$F"      'код 1, находка — стоп'
 check 0 0   '[]'      'код 0, пустой список — идёт'
 check 1 0   ''        'код 0, отчёт не записан — стоп: пусто не «чисто»'
+# п.6: сбой внутреннего git log gitleaks 8.30.1 отдаёт как «0, []» с «ERR [git] fatal: …» в журнале.
+FAKE_STDERR='ERR [git] fatal: bad object 0123abcd' check 1 0 '[]' 'журнал: [git] fatal:, отчёт «[]» — стоп'
+FAKE_STDERR='ERR error="stderr is not empty"'      check 1 0 '[]' 'журнал: error= (вид 8.30.1), отчёт «[]» — стоп'
+FAKE_STDERR='ERR error: failed to scan'            check 1 0 '[]' 'журнал: error:, отчёт «[]» — стоп'
+FAKE_STDERR='WRN [git] warning: что-то не так'      check 1 0 '[]' 'журнал: строка [git], отчёт «[]» — стоп'
+FAKE_STDERR='INF 1 commits scanned.'                check 0 0 '[]' 'журнал без ошибок, отчёт «[]» — идёт'
 # Пустой свод правил gitleaks читает как «чисто» — заслон обязан стоять.
 cp "$t/home/.config/gitleaks/gitleaks.toml" "$t/rules.bak"; : > "$t/home/.config/gitleaks/gitleaks.toml"
 check 1 0 '[]' 'свод правил пуст — стоп'
@@ -157,6 +165,12 @@ BL="$(printf 'k6 = "%s"\n' "$KEY" | gk hash-object -w --stdin)"   # метка �
 TR="$(printf '100644 blob %s\tk6.txt\n' "$BL" | gk mktree)"         # метка на дерево с таким файлом
 gk tag -a tt -m tree "$TR"; TT="$(gk rev-parse tt)"
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
+# Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
+r3="$t/r3"; git init -q -b main "$r3"
+echo base > "$r3/a.txt"; git -C "$r3" add a.txt; git -C "$r3" -c user.name=t -c user.email=t@t commit -q -m base; R3B="$(git -C "$r3" rev-parse HEAD)"
+printf 'k = "%s"\n' "$KEY" > "$r3/s.txt"; git -C "$r3" add s.txt; git -C "$r3" -c user.name=t -c user.email=t@t commit -q -m key
+R3="$(git -C "$r3" rev-parse HEAD)"; R3BL="$(git -C "$r3" rev-parse HEAD:s.txt)"
+rm -f "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}"
 
 # Обрыв хука сразу после отчёта: отчёт с телом ключа не остаётся на диске (прежде лежал файлом в TMPDIR).
 ( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" \
@@ -188,6 +202,9 @@ KEY_EXPECT='не на коммит' key 1 'метка на blob с ключом 
 KEY_EXPECT='не на коммит' key 1 'аннотированная метка на дерево — стоп «не на коммит»' "refs/tags/tt $TT refs/tags/tt $Z" origin x
 # п.5: bare
 KEY_EXPECT='bare' keyd "$t/bare.git" 1 'отправка из bare-хранилища — стоп «bare»' "refs/heads/ign $IG refs/heads/ign $Z" public "$t/public.git"
+# п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
+[ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
+KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x
 
 echo "hook-push секреты: верно $ok, неверно $bad${REAL:+ (случаи с ключом — настоящим gitleaks $REAL)}"
 [ "$bad" = 0 ]
