@@ -122,6 +122,14 @@ remote_tips() (
     | awk '$2 == "commit" {printf " ^%s", $1}'
 )
 
+# Как git покажет изменения, решают не настройки проекта, а заслон: иначе ключ до gitleaks не доходит (проверено
+# на 8.30.1: -diff в .gitattributes, info/attributes или core.attributesFile, color.ui=always, log.showRoot=false —
+# везде «чисто»).
+#   --text --no-textconv  файл как есть, и «двоичный» по атрибутам;   --root  корневой коммит — с изменениями;
+#   --no-renames  переименованный файл проверяется заново (в том числе вынесенный из пути под исключением свода);
+#   --no-color --no-ext-diff  ничего лишнего и чужого в выводе.
+show_opts="--text --no-color --root --no-renames --no-ext-diff --no-textconv"
+
 # СЛИЯНИЯ. gitleaks в режиме git их не видит (зовёт git log -p без -m — слияния без изменений); -m заново
 # показал бы уже отправленное содержимое веток, а remerge пересобирает слияние и запускает драйверы слияния
 # проекта (ERP: 165 с и запись в рабочую копию). Обычные коммиты — с --diff-merges=off, из слияния берётся только
@@ -168,7 +176,7 @@ pipe_input() {
   [ "${rs[0]}" = 0 ] && [ "${rs[1]}" = 0 ] || return 1
   # Слияния.
   # shellcheck disable=SC2086
-  git -C "$root" log $merge_opts --format='C %H' $range | LC_ALL=C awk "$merge_awk"
+  git -C "$root" log $merge_opts $show_opts --format='C %H' $range | LC_ALL=C awk "$merge_awk"
   local ps=("${PIPESTATUS[@]}")
   [ "${ps[1]}" = 0 ] || return "${ps[1]}"
   [ "${ps[0]}" = 0 ] || return 1
@@ -288,7 +296,7 @@ secrets_check() (
 
     # Отчёт — по трубе в разбор, итог разбора (правило, коммит, строка) — в $tmpd/sum.
     ( cd "$tmpd" && exec timeout 180 "$gitleaks_bin" detect \
-        --source "$gd" --log-opts "--diff-merges=off $range" "${gl_opts[@]}" 2>"$tmpd/log" ) \
+        --source "$gd" --log-opts "--diff-merges=off $show_opts $range" "${gl_opts[@]}" 2>"$tmpd/log" ) \
       | python3 -I -S -c "$report_py" > "$tmpd/sum" 2>/dev/null
     st=("${PIPESTATUS[@]}")
     verdict "$tmpd/sum" "${st[0]}" "${st[1]}" "$where" "$tmpd/log" || return 1

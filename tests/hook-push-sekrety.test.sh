@@ -15,6 +15,9 @@ cat > "$t/home/.config/gitleaks/gitleaks.toml" <<'T'
 [[rules]]
 id = "t-anthropic"
 regex = '''\bsk-(ant|a)-[A-Za-z0-9_-]{20,}\b'''
+
+[allowlist]
+paths = ['''^fixtures/''']
 T
 cat > "$t/home/.local/bin/gitleaks" <<'G'
 #!/usr/bin/env bash
@@ -221,6 +224,26 @@ gk checkout -q -b mallow "$B"; gk commit -q --allow-empty -m "fix: $KEY # gitlea
 # Связанная копия (git worktree): каталог git — .git/worktrees/<имя>, источник gitleaks — он.
 gk worktree add -q -b wtk "$t/wt" "$B"; printf 'kw = "%s"\n' "$KEY" > "$t/wt/w.txt"
 git -C "$t/wt" add w.txt; git -C "$t/wt" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m wt; WT="$(git -C "$t/wt" rev-parse HEAD)"
+# п.11: ключ в корневом коммите (log.showRoot=false прячет его изменения).
+r2="$t/r2"; git init -q -b main "$r2"
+printf 'k = "%s"\n' "$KEY" > "$r2/k.txt"; git -C "$r2" add k.txt; git -C "$r2" -c user.name=t -c user.email=t@t commit -q -m root
+R2="$(git -C "$r2" rev-parse HEAD)"
+# Файл с ключом лежал под исключением свода (fixtures/) и уже у получателя; переименован наружу — с поиском
+# переименований git показывает только смену имени, без строк.
+gk checkout -q -b fx "$B"; mkdir -p "$k/fixtures"; printf 'k = "%s"\n' "$KEY" > "$k/fixtures/k.txt"; gk add fixtures/k.txt
+gk commit -q -m fixture; FX="$(gk rev-parse HEAD)"; gk mv fixtures/k.txt k-out.txt; gk commit -q -m rename; RN="$(gk rev-parse HEAD)"
+# Без ложного стопа: удаление файла, удаление строки, смена прав, пустой коммит, переименование чистого файла,
+# обычное слияние main в ветку.
+gk checkout -q -b del "$B"; gk rm -q a.txt; gk commit -q -m del; DEL="$(gk rev-parse HEAD)"
+gk checkout -q -b ld "$B"; printf '1\n2\n' > "$k/l.txt"; gk add l.txt; gk commit -q -m l2; LD0="$(gk rev-parse HEAD)"
+printf '1\n' > "$k/l.txt"; gk commit -q -am l1; LD="$(gk rev-parse HEAD)"
+gk checkout -q -b mo "$B"; chmod +x "$k/a.txt"; gk commit -q -am mode; MO1="$(gk rev-parse HEAD)"
+gk commit -q --allow-empty -m empty; MO="$(gk rev-parse HEAD)"
+gk checkout -q -b mv "$B"; gk mv a.txt a-renamed.txt; gk commit -q -m rename-clean; MV="$(gk rev-parse HEAD)"
+gk checkout -q -b mainx "$B"; echo m1 > "$k/m1.txt"; gk add m1.txt; gk commit -q -m m1
+gk checkout -q -b feat "$B"; echo f1 > "$k/f1.txt"; gk add f1.txt; gk commit -q -m f1; FE0="$(gk rev-parse HEAD)"
+gk merge -q --no-edit mainx >/dev/null 2>&1; FE="$(gk rev-parse HEAD)"
+[ "$(gk rev-list --parents -1 "$FE" | wc -w)" = 3 ] || { bad=$((bad+1)); echo "ПРОВАЛ: слияние main в ветку не собрано, проба слепа"; }
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 # Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
 r3="$t/r3"; git init -q -b main "$r3"
@@ -314,6 +337,29 @@ KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 '.gitleaksignore в корне 
 rm -f "$k/.gitleaksignore"
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' keyd "$t/wt" 1 'ключ в связанной копии (worktree), источник — её каталог git — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/wtk $WT refs/heads/wtk $B" origin x
 keyd "$t/wt" 0 'связанная копия, чистая отправка — идёт' "refs/heads/wtk $B refs/heads/wtk $B" origin x
+# п.11: настройки и атрибуты проекта не прячут изменения.
+echo '*.txt -diff' > "$k/.gitattributes"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 '.gitattributes с *.txt -diff в проекте — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/ign $IG refs/heads/ign $B" origin x
+rm -f "$k/.gitattributes"
+mkdir -p "$k/.git/info"; echo '*.txt -diff' > "$k/.git/info/attributes"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'info/attributes с *.txt -diff — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/ign $IG refs/heads/ign $B" origin x
+rm -f "$k/.git/info/attributes"
+echo '*.txt -diff' > "$t/attrs"; gk config core.attributesFile "$t/attrs"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'core.attributesFile с *.txt -diff — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/ign $IG refs/heads/ign $B" origin x
+gk config --unset core.attributesFile
+gk config color.ui always
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'color.ui=always — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/ign $IG refs/heads/ign $B" origin x
+gk config --unset color.ui
+git -C "$r2" config log.showRoot false
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' keyd "$r2" 1 'log.showRoot=false, ключ в корневом коммите — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/main $R2 refs/heads/main $Z" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл с ключом переименован из-под исключения свода — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/fx $RN refs/heads/fx $FX" origin x
+# Без ложного стопа.
+key 0 'коммит только удаляет файл — идёт' "refs/heads/del $DEL refs/heads/del $B" origin x
+key 0 'коммит только удаляет строку — идёт' "refs/heads/ld $LD refs/heads/ld $LD0" origin x
+key 0 'коммит только меняет права — идёт' "refs/heads/mo $MO1 refs/heads/mo $B" origin x
+key 0 'пустой коммит — идёт' "refs/heads/mo $MO refs/heads/mo $MO1" origin x
+key 0 'переименование чистого файла — идёт' "refs/heads/mv $MV refs/heads/mv $B" origin x
+key 0 'обычное слияние main в ветку — идёт' "refs/heads/feat $FE refs/heads/feat $FE0" origin x
 # п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
 [ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
 KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x
