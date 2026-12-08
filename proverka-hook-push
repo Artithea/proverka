@@ -174,6 +174,17 @@ pipe_input() {
   git -C "$root" rev-list $range | git -C "$root" cat-file --batch
   local rs=("${PIPESTATUS[@]}")
   [ "${rs[0]}" = 0 ] && [ "${rs[1]}" = 0 ] || return 1
+  # Имена путей: у нового пустого файла строк нет, и имя до gitleaks не доходит; в «diff --cc» имя экранировано
+  # (core.quotePath). Добавленные в обычных коммитах (при --no-renames переименование — тоже добавление) и пути
+  # сжатого вида слияний; -z — сырые имена, NUL → перевод строки.
+  # shellcheck disable=SC2086
+  git -C "$root" log -z --diff-merges=off --diff-filter=A --name-only --format= $show_opts $range | tr '\0' '\n'
+  local ns=("${PIPESTATUS[@]}")
+  [ "${ns[0]}" = 0 ] && [ "${ns[1]}" = 0 ] || return 1
+  # shellcheck disable=SC2086
+  git -C "$root" log -z --merges --cc --name-only --format= $show_opts $range | tr '\0' '\n'
+  local ms=("${PIPESTATUS[@]}")
+  [ "${ms[0]}" = 0 ] && [ "${ms[1]}" = 0 ] || return 1
   # Слияния.
   # shellcheck disable=SC2086
   git -C "$root" log $merge_opts $show_opts --format='C %H' $range | LC_ALL=C awk "$merge_awk"

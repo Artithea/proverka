@@ -244,6 +244,12 @@ gk checkout -q -b mainx "$B"; echo m1 > "$k/m1.txt"; gk add m1.txt; gk commit -q
 gk checkout -q -b feat "$B"; echo f1 > "$k/f1.txt"; gk add f1.txt; gk commit -q -m f1; FE0="$(gk rev-parse HEAD)"
 gk merge -q --no-edit mainx >/dev/null 2>&1; FE="$(gk rev-parse HEAD)"
 [ "$(gk rev-list --parents -1 "$FE" | wc -w)" = 3 ] || { bad=$((bad+1)); echo "ПРОВАЛ: слияние main в ветку не собрано, проба слепа"; }
+# Круг 2, п.1: имя пути несёт ключ — новый пустой файл, переименование, файл слияния с не-ASCII в имени (в «diff --cc»
+# имя экранировано и в кавычках).
+gk checkout -q -b en "$B"; : > "$k/e-$KEY.txt"; gk add "e-$KEY.txt"; gk commit -q -m empty-name; EN="$(gk rev-parse HEAD)"
+gk checkout -q -b rn "$B"; gk mv a.txt "r-$KEY.txt"; gk commit -q -m rename-name; RNK="$(gk rev-parse HEAD)"
+gk checkout -q -b mq "$M2"; gk merge -q --no-commit side >/dev/null 2>&1; : > "$k/q-$KEY-ё.txt"; gk add -A; gk commit -q -m merge-quoted
+MQ="$(gk rev-parse HEAD)"
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 # Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
 r3="$t/r3"; git init -q -b main "$r3"
@@ -360,6 +366,10 @@ key 0 'коммит только меняет права — идёт' "refs/hea
 key 0 'пустой коммит — идёт' "refs/heads/mo $MO refs/heads/mo $MO1" origin x
 key 0 'переименование чистого файла — идёт' "refs/heads/mv $MV refs/heads/mv $B" origin x
 key 0 'обычное слияние main в ветку — идёт' "refs/heads/feat $FE refs/heads/feat $FE0" origin x
+# Круг 2, п.1: имена путей.
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'новый пустой файл, имя — ключ — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/en $EN refs/heads/en $B" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл переименован в имя с ключом — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/rn $RNK refs/heads/rn $B" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл слияния, имя с ключом и не-ASCII — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mq $MQ refs/heads/mq $M2" origin x
 # Настоящая отправка git push: хук получает от git его окружение (в связанной копии — GIT_DIR). Ключ — стоп и не
 # уехал; чистое — уехало. Из основной копии и из связанной.
 mkdir -p "$t/hooks"; printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$HOOK" > "$t/hooks/pre-push"; chmod +x "$t/hooks/pre-push"
