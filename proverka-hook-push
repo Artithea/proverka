@@ -96,16 +96,14 @@ secrets_check() {
       rm -f "$report"; return 1
     fi
 
-    # Отчёт обязан читаться: «не прочитан» — не «чисто». При коде 1 в нём должна быть хоть одна находка.
+    # Отчёт обязан быть разобранным JSON-списком при ЛЮБОМ коде: пусто или не JSON — не «чисто», а стоп.
+    # Прежде пустой отчёт при коде 0 читался как «секретов нет». При коде 1 в нём должна быть хоть одна находка.
     local n
     n="$(python3 -I -S -c "import json,sys;d=json.load(open(sys.argv[1]));print(len(d) if isinstance(d,list) else 'bad')" "$report" 2>/dev/null)"
     case "$n" in
       ''|*[!0-9]*)
-        if [ "$rc" = "1" ] || [ -s "$report" ]; then
-          echo "🔴 Заслон на секреты: отчёт gitleaks не прочитан на $local_ref (код $rc) — отправка остановлена"
-          rm -f "$report"; return 1
-        fi
-        n=0;;
+        echo "🔴 Заслон на секреты: отчёт gitleaks не прочитан на $local_ref (код $rc) — отправка остановлена"
+        rm -f "$report"; return 1;;
     esac
     if [ "$rc" = "1" ] && [ "$n" -eq 0 ]; then
       echo "🔴 Заслон на секреты: gitleaks сообщил о находке, а отчёт пуст на $local_ref — отправка остановлена"
