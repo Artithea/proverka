@@ -210,6 +210,13 @@ gk checkout -q -b au "$B"; git -C "$k" -c user.name="$KEY" -c user.email=t@t -c 
 gk tag -a t1 -m "выпуск: $KEY" "$B"; TG="$(gk rev-parse t1)"
 gk tag -a tin -m "внутренняя: $KEY" "$B"; gk tag -a tout -m "внешняя, чистая" tin; TO="$(gk rev-parse tout)"
 [ "$(gk cat-file -t "$TO")" = tag ] && [ "$(gk cat-file tag "$TO" | sed -n '2s/^type //p')" = tag ] || { bad=$((bad+1)); echo "ПРОВАЛ: цепочка меток не собрана, проба слепа"; }
+# п.10: пометка gitleaks:allow в файле и в тексте коммита.
+gk checkout -q -b allow "$B"; printf 'k2 = "%s" # gitleaks:allow\n' "$KEY" > "$k/s2.txt"; gk add s2.txt
+gk commit -q -m allow; AL="$(gk rev-parse HEAD)"
+gk checkout -q -b mallow "$B"; gk commit -q --allow-empty -m "fix: $KEY # gitleaks:allow"; MA="$(gk rev-parse HEAD)"
+# Связанная копия (git worktree): каталог git — .git/worktrees/<имя>, источник gitleaks — он.
+gk worktree add -q -b wtk "$t/wt" "$B"; printf 'kw = "%s"\n' "$KEY" > "$t/wt/w.txt"
+git -C "$t/wt" add w.txt; git -C "$t/wt" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m wt; WT="$(git -C "$t/wt" rev-parse HEAD)"
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 # Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
 r3="$t/r3"; git init -q -b main "$r3"
@@ -294,6 +301,14 @@ KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в имени авт�
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в тексте аннотированной метки — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/tags/t1 $TG refs/tags/t1 $Z" origin "$t/origin.git"
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в тексте второй метки цепочки — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/tags/tout $TO refs/tags/tout $Z" origin "$t/origin.git"
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в имени ветки — «НАЙДЕНЫ СЕКРЕТЫ», имя не печатается' "refs/heads/k-$KEY $B refs/heads/k-$KEY $Z" origin "$t/origin.git"
+# п.10: исключения проекта не глушат находки.
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ с пометкой gitleaks:allow в файле — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/allow $AL refs/heads/allow $B" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ с пометкой gitleaks:allow в тексте коммита — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mallow $MA refs/heads/mallow $B" origin x
+printf 's4.txt:t-anthropic:1\n' > "$k/.gitleaksignore"   # запись без коммита глушит находку и в новых коммитах
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 '.gitleaksignore в корне проекта — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/ign $IG refs/heads/ign $B" origin x
+rm -f "$k/.gitleaksignore"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' keyd "$t/wt" 1 'ключ в связанной копии (worktree), источник — её каталог git — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/wtk $WT refs/heads/wtk $B" origin x
+keyd "$t/wt" 0 'связанная копия, чистая отправка — идёт' "refs/heads/wtk $B refs/heads/wtk $B" origin x
 # п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
 [ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
 KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x

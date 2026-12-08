@@ -32,7 +32,12 @@ fi
 gitleaks_bin=~/.local/bin/gitleaks
 gitleaks_cfg=~/.config/gitleaks/gitleaks.toml
 # Отчёт — в «-» (stdout), не в файл: см. report_py.
-gl_opts=(--config "$gitleaks_cfg" --redact --no-banner --report-format json --report-path -)
+# .gitleaksignore и пометки gitleaks:allow из проекта НЕ действуют: запись «файл:правило:строка» глушит находку и
+# в новых коммитах, пометка переживает замену тестового значения настоящим. gitleaks читает .gitleaksignore из -i
+# (по умолчанию «.») И из --source — поэтому -i /dev/null, а --source — каталог git, не рабочая копия (одного
+# -i мало). Исключения — только в своём своде правил.
+gl_opts=(--config "$gitleaks_cfg" --redact --no-banner --report-format json --report-path -
+         --gitleaks-ignore-path /dev/null --ignore-gitleaks-allow)
 
 # ЗНАЧЕНИЕ КЛЮЧА НЕ ПЕЧАТАЕТСЯ И НЕ ПИШЕТСЯ НА ДИСК. --redact в gitleaks 8.30 прячет только «секрет» правила:
 # у правила с группой, которая не весь ключ (sk-(ant|a)-…), тело ключа остаётся в поле Match отчёта. Поэтому
@@ -190,6 +195,13 @@ secrets_check() (
     return 1
   fi
 
+  # Каталог git (в связанной копии — свой, .git/worktrees/<имя>) — источник для gitleaks, см. gl_opts.
+  local gd
+  if ! gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || [ -z "$gd" ]; then
+    echo "🔴 Заслон на секреты не может отработать: git не назвал каталог хранилища — отправка остановлена"
+    return 1
+  fi
+
   # Свой каталог (mktemp -d — права 0700) удаляется при любом выходе из заставы; INT/TERM/HUP — через выход.
   # Фоновый второй проход ($bg) гасится там же: его звенья — прямые потомки фоновой подоболочки, а timeout
   # передаёт TERM самому gitleaks. После wait $bg пуст — чужой процесс с тем же номером не задет.
@@ -270,7 +282,7 @@ secrets_check() (
 
     # Отчёт — по трубе в разбор, итог разбора (правило, коммит, строка) — в $tmpd/sum.
     ( cd "$tmpd" && exec timeout 180 "$gitleaks_bin" detect \
-        --source "$root" --log-opts "--diff-merges=off $range" "${gl_opts[@]}" 2>"$tmpd/log" ) \
+        --source "$gd" --log-opts "--diff-merges=off $range" "${gl_opts[@]}" 2>"$tmpd/log" ) \
       | python3 -I -S -c "$report_py" > "$tmpd/sum" 2>/dev/null
     st=("${PIPESTATUS[@]}")
     verdict "$tmpd/sum" "${st[0]}" "${st[1]}" "$where" "$tmpd/log" || return 1
