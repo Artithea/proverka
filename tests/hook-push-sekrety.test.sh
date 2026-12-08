@@ -210,6 +210,10 @@ gk checkout -q -b au "$B"; git -C "$k" -c user.name="$KEY" -c user.email=t@t -c 
 gk tag -a t1 -m "выпуск: $KEY" "$B"; TG="$(gk rev-parse t1)"
 gk tag -a tin -m "внутренняя: $KEY" "$B"; gk tag -a tout -m "внешняя, чистая" tin; TO="$(gk rev-parse tout)"
 [ "$(gk cat-file -t "$TO")" = tag ] && [ "$(gk cat-file tag "$TO" | sed -n '2s/^type //p')" = tag ] || { bad=$((bad+1)); echo "ПРОВАЛ: цепочка меток не собрана, проба слепа"; }
+# Ключ в лишнем заголовке объекта коммита (собран в обход commit): выборка полей git log его не видит.
+XH="$(printf 'tree %s\nparent %s\nauthor t <t@t> 1700000000 +0000\ncommitter t <t@t> 1700000000 +0000\nx-note %s\n\nhidden header\n' \
+  "$(gk rev-parse "$B^{tree}")" "$B" "$KEY" | gk hash-object -t commit -w --stdin)"
+gk log --format='%an <%ae>%n%cn <%ce>%n%B' -1 "$XH" | grep -qF -- "$BODY" && { bad=$((bad+1)); echo "ПРОВАЛ: ключ заголовка виден выборке полей, проба слепа"; }
 # п.10: пометка gitleaks:allow в файле и в тексте коммита.
 gk checkout -q -b allow "$B"; printf 'k2 = "%s" # gitleaks:allow\n' "$KEY" > "$k/s2.txt"; gk add s2.txt
 gk commit -q -m allow; AL="$(gk rev-parse HEAD)"
@@ -301,6 +305,7 @@ KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в имени авт�
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в тексте аннотированной метки — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/tags/t1 $TG refs/tags/t1 $Z" origin "$t/origin.git"
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в тексте второй метки цепочки — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/tags/tout $TO refs/tags/tout $Z" origin "$t/origin.git"
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в имени ветки — «НАЙДЕНЫ СЕКРЕТЫ», имя не печатается' "refs/heads/k-$KEY $B refs/heads/k-$KEY $Z" origin "$t/origin.git"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в лишнем заголовке объекта коммита — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/xh $XH refs/heads/xh $B" origin x
 # п.10: исключения проекта не глушат находки.
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ с пометкой gitleaks:allow в файле — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/allow $AL refs/heads/allow $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ с пометкой gitleaks:allow в тексте коммита — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mallow $MA refs/heads/mallow $B" origin x

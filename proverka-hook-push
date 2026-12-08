@@ -160,6 +160,12 @@ pipe_input() {
   # Авторы, коммиттеры и тексты коммитов.
   # shellcheck disable=SC2086 # диапазон намеренно делится на слова
   git -C "$root" log --no-show-signature --format='%an <%ae>%n%cn <%ce>%n%B' $range || return 1
+  # Сырые объекты коммитов: заголовки, которых нет в выборке выше (mergetag, gpgsig, encoding и любые лишние).
+  # Выборка остаётся: при encoding не UTF-8 git log перекодирует текст, а сырой объект — нет.
+  # shellcheck disable=SC2086
+  git -C "$root" rev-list $range | git -C "$root" cat-file --batch
+  local rs=("${PIPESTATUS[@]}")
+  [ "${rs[0]}" = 0 ] && [ "${rs[1]}" = 0 ] || return 1
   # Слияния.
   # shellcheck disable=SC2086
   git -C "$root" log $merge_opts --format='C %H' $range | LC_ALL=C awk "$merge_awk"
