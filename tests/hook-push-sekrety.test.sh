@@ -30,9 +30,12 @@ cat > "$t/home/.local/bin/gitleaks" <<'G'
 # «-» — отчёт в stdout; FAKE_REPORT_AS_FILE — как gitleaks, не знающий «-»: пишет файл с таким именем.
 # В FAKE_LOG — --log-opts, путь отчёта и права текущего каталога. FAKE_PIPE_SLEEP — с --pipe прочесть вход, записать
 # свой номер процесса в FAKE_PIPE_PID и спать: так проверяется, что фоновый прибор не переживает хук.
-rep=""; opts=""; src="."; ign="."; pipe=0; allow=1
+# --log-level debug — как у настоящего: сбой своего git — «DBG command aborted error="exit status N"» (на info — ни
+# строки); найденный ключ — ещё и «DBG segment found» с его телом (так декодер настоящего пишет куски содержимого).
+rep=""; opts=""; src="."; ign="."; pipe=0; allow=1; lvl=info
 while [ $# -gt 0 ]; do
   case "$1" in
+    --log-level) lvl="$2"; shift;;
     --report-path) rep="$2"; printf 'report-path=%s\ncwd=%s\n' "$2" "$(stat -c %a .)" >> "${FAKE_LOG:-/dev/null}"; shift;;
     --log-opts) opts="$2"; printf '%s\n' "$2" >> "${FAKE_LOG:-/dev/null}"; shift;;
     --source) src="$2"; shift;;
@@ -58,8 +61,9 @@ if [ -n "${FAKE_KEY:-}" ]; then
   if [ "$pipe" = 0 ]; then
     # Ошибки внутреннего git — в журнал с «ERR [git] », как у настоящего (файл — в текущем каталоге и сразу удаляется).
     # shellcheck disable=SC2086
-    patch="$(git -C "$src" log -p -U0 --format='C %H' $opts 2>.fake-git-err)"
+    patch="$(git -C "$src" log -p -U0 --format='C %H' $opts 2>.fake-git-err)"; grc=$?
     sed 's/^/ERR [git] /' .fake-git-err >&2; rm -f .fake-git-err
+    [ "$grc" != 0 ] && [ "$lvl" = debug ] && printf 'DBG command aborted error="exit status %s"\n' "$grc" >&2
     input="$(printf '%s\n' "$patch" | awk '/^C [0-9a-f]+$/{g=0; next} /^diff --git /{g=1; next} /^diff --(cc|combined) /{g=0; next} g && /^\+/ && !/^\+\+\+ /')"
   fi
   hits="$(printf '%s\n' "$input" | grep -F -- "$FAKE_KEY")"
@@ -68,23 +72,49 @@ if [ -n "${FAKE_KEY:-}" ]; then
   if [ -n "$hits" ]; then
     rc=1; report="[{\"RuleID\":\"t-anthropic\",\"File\":\"s.txt\",\"StartLine\":1,\"Commit\":\"c0ffee00\",\"Secret\":\"REDACTED\",\"Match\":\"sk-REDACTED-${FAKE_KEY#*-*-}\"}]"
     echo "отчёт с телом ключа выдан" >> "${FAKE_LOG:-/dev/null}"
+    [ "$lvl" = debug ] && printf 'DBG segment found: original="%s" pos=1 -> "%s" decoder=percent\n' "$FAKE_KEY" "$FAKE_KEY" >&2
   else
     rc=0; report='[]'
   fi
 fi
 if [ "$rep" = "-" ] && [ -z "${FAKE_REPORT_AS_FILE:-}" ]; then printf '%s' "$report"
 elif [ -n "$rep" ]; then printf '%s' "$report" > "$rep"; fi
-# Обрыв: хук убит сразу после отчёта — так его прерывает Ctrl-C или срок команды у сессии.
+# Обрыв: хук убит сразу после отчёта — так его прерывает Ctrl-C или срок команды у сессии. Гасятся все предки с
+# хуком в строке запуска (сам хук и его подоболочки): ловушки не срабатывают, временный каталог остаётся.
+# Совпадение — только строка «bash <хук> …» (сам тест получает путь хука аргументом); первый чужой предок после
+# совпадения — конец. Цепочка собирается ДО гашения: у снятого процесса родителя уже не прочитать.
 if [ -n "${FAKE_KILL:-}" ] && [ "$pipe" = 0 ]; then
-  p=$PPID
-  for _ in 1 2 3 4 5 6; do
-    case "$(ps -o args= -p "$p" 2>/dev/null)" in *"$FAKE_KILL"*) kill -KILL "$p"; break;; esac
-    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; [ -n "$p" ] || break
+  p=$PPID; hit=0; victims=""
+  for _ in 1 2 3 4 5 6 7 8; do
+    case "$(ps -o args= -p "$p" 2>/dev/null)" in
+      "bash $FAKE_KILL "*) victims="$victims $p"; hit=1;;
+      *) [ "$hit" = 1 ] && break;;
+    esac
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; [ -n "$p" ] && [ "$p" != 1 ] || break
   done
+  # shellcheck disable=SC2086
+  [ -n "$victims" ] && kill -KILL $victims
+  echo "погашены:$victims" >> "${FAKE_LOG:-/dev/null}"
 fi
 exit "$rc"
 G
 chmod +x "$t/home/.local/bin/gitleaks"
+# Обёртка git для проб сбоев (в PATH — только там, где нужна). GITWRAP=logp-fail: вызов «log -p -U0» без --merges
+# (так git зовут gitleaks и свой прогон хука) выходит с 1 без вывода и без stderr. GITWRAP=batch-missing и batch-blob:
+# ответ «cat-file --batch-check» подменяется на «missing» или на тип blob.
+mkdir -p "$t/gitwrap"
+printf '#!/usr/bin/env bash\nreal=%q\n' "$(command -v git)" > "$t/gitwrap/git"
+cat >> "$t/gitwrap/git" <<'W'
+log=0; p=0; u0=0; merges=0; bc=0
+for a in "$@"; do case "$a" in log) log=1;; -p) p=1;; -U0) u0=1;; --merges) merges=1;; --batch-check) bc=1;; esac; done
+case "${GITWRAP:-}" in
+  logp-fail) [ "$log$p$u0$merges" = 1110 ] && exit 1;;
+  batch-missing) [ "$bc" = 1 ] && { "$real" "$@" | awk '{print $1, "missing"}'; exit "${PIPESTATUS[0]}"; };;
+  batch-blob) [ "$bc" = 1 ] && { "$real" "$@" | awk '{print $1, "blob", $3}'; exit "${PIPESTATUS[0]}"; };;
+esac
+exec "$real" "$@"
+W
+chmod +x "$t/gitwrap/git"
 git -C "$t/repo" init -q && git -C "$t/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m x
 sha="$(git -C "$t/repo" rev-parse HEAD)"
 Z=0000000000000000000000000000000000000000
@@ -370,6 +400,8 @@ key 0 'обычное слияние main в ветку — идёт' "refs/head
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'новый пустой файл, имя — ключ — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/en $EN refs/heads/en $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл переименован в имя с ключом — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/rn $RNK refs/heads/rn $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл слияния, имя с ключом и не-ASCII — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mq $MQ refs/heads/mq $M2" origin x
+# Круг 2, п.2: git log -p обрывается молча (код 1, ни вывода, ни stderr) — gitleaks 8.30.1 отвечает «0, []».
+GITWRAP=logp-fail PATH="$t/gitwrap:$PATH" key 1 'git log -p упал молча (код 1, stderr пуст) — стоп' "refs/heads/ign $IG refs/heads/ign $B" origin x
 # Настоящая отправка git push: хук получает от git его окружение (в связанной копии — GIT_DIR). Ключ — стоп и не
 # уехал; чистое — уехало. Из основной копии и из связанной.
 mkdir -p "$t/hooks"; printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$HOOK" > "$t/hooks/pre-push"; chmod +x "$t/hooks/pre-push"

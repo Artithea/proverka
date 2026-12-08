@@ -300,17 +300,39 @@ secrets_check() (
     rm -f -- "$tmpd/st2" "$tmpd/sum2"
     ( cd "$tmpd" || exit 1
       set -o pipefail
+      # Свой прогон того же git log -p, что зовёт gitleaks (те же опции, диапазон и каталог git): gitleaks 8.30.1
+      # код своего git глотает, а этот код проверяется ниже. Прямой потомок фона — trap его гасит.
+      # shellcheck disable=SC2086
+      timeout 180 git -C "$gd" log -p -U0 --diff-merges=off $show_opts $range > /dev/null 2>&1 &
+      gp=$!
       pipe_input | timeout 180 "$gitleaks_bin" detect --pipe "${gl_opts[@]}" 2>"$tmpd/log2" \
         | python3 -I -S -c "$report_py" > "$tmpd/sum2" 2>/dev/null
-      echo "${PIPESTATUS[*]}" > "$tmpd/st2" ) &
+      echo "${PIPESTATUS[*]}" > "$tmpd/st2"
+      wait "$gp"; echo "$?" > "$tmpd/gl.$refno" ) &
     bg=$!
 
     # Отчёт — по трубе в разбор, итог разбора (правило, коммит, строка) — в $tmpd/sum.
-    ( cd "$tmpd" && exec timeout 180 "$gitleaks_bin" detect \
-        --source "$gd" --log-opts "--diff-merges=off $show_opts $range" "${gl_opts[@]}" 2>"$tmpd/log" ) \
+    # --log-level debug: молча упавший внутренний git log gitleaks 8.30.1 виден только на debug — «command aborted
+    # error="exit status N"»; на info — «0, []» без следа. Debug-журнал несёт куски содержимого («segment found:
+    # original=…» декодера), поэтому на диск идут только строки ошибок: stderr — синхронно через фильтр, код
+    # gitleaks и код фильтра — в $tmpd/rc.$refno.
+    { ( cd "$tmpd" && exec timeout 180 "$gitleaks_bin" detect --log-level debug \
+          --source "$gd" --log-opts "--diff-merges=off $show_opts $range" "${gl_opts[@]}" ) 2>&1 >&3 3>&- \
+        | LC_ALL=C grep -E 'fatal:|error[:=]|\[git\]' > "$tmpd/log"
+      echo "${PIPESTATUS[0]} ${PIPESTATUS[1]}" > "$tmpd/rc.$refno"; } 3>&1 \
       | python3 -I -S -c "$report_py" > "$tmpd/sum" 2>/dev/null
     st=("${PIPESTATUS[@]}")
-    verdict "$tmpd/sum" "${st[0]}" "${st[1]}" "$where" "$tmpd/log" || return 1
+    local grc frc
+    if ! read -r grc frc < "$tmpd/rc.$refno"; then
+      echo "🔴 Заслон на секреты: код gitleaks не записан ($where) — отправка остановлена"
+      return 1
+    fi
+    # Фильтр журнала: 0 — есть строки ошибок (их найдёт verdict), 1 — нет; иное — журнал не прочитан.
+    if [ "$frc" != "0" ] && [ "$frc" != "1" ]; then
+      echo "🔴 Заслон на секреты: журнал gitleaks не прочитан ($where, код фильтра $frc) — отправка остановлена"
+      return 1
+    fi
+    verdict "$tmpd/sum" "$grc" "${st[1]}" "$where" "$tmpd/log" || return 1
     if [ "$found_n" -gt 0 ]; then
       found=$((found + found_n))
       echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в том, что отправляется ($where): $found_n шт."
@@ -333,6 +355,11 @@ secrets_check() (
       return 1
     fi
     verdict "$tmpd/sum2" "$p_gl" "$p_py" "слияния и тексты, $where" "$tmpd/log2" || return 1
+    local glc=""
+    if ! read -r glc < "$tmpd/gl.$refno" || [ "$glc" != "0" ]; then
+      echo "🔴 Заслон на секреты: git log -p отправляемого не отработал (код ${glc:-нет}) — gitleaks такой сбой глотает ($where) — отправка остановлена"
+      return 1
+    fi
     if [ "$found_n" -gt 0 ]; then
       found=$((found + found_n))
       echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в слияниях, текстах коммитов и меток, авторах или имени ссылки ($where): $found_n шт."
