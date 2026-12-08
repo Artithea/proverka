@@ -246,6 +246,17 @@ secrets_check() (
       echo "🔴 Заслон на секреты: git не разобрал диапазон или --diff-merges=remerge (нужен git 2.36+) на $where — отправка остановлена"
       return 1
     fi
+    # remerge не показывает слияния с 3+ родителями (octopus): ключ, внесённый в таком слиянии, прошёл бы.
+    local octo
+    # shellcheck disable=SC2086
+    if ! octo="$(g rev-list --min-parents=3 $range 2>/dev/null)"; then
+      echo "🔴 Заслон на секреты: git не проверил диапазон на слияния с 3+ родителями ($where) — отправка остановлена"
+      return 1
+    fi
+    if [ -n "$octo" ]; then
+      echo "🔴 Заслон на секреты: слияние с 3+ родителями не проверяется — разбейте его на обычные слияния ($where, коммит ${octo:0:8}) — отправка остановлена"
+      return 1
+    fi
     # Сколько коммитов со строками изменений покажет git: с ним сверяется счёт gitleaks.
     local numstat want
     # shellcheck disable=SC2086

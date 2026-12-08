@@ -167,6 +167,10 @@ gk checkout -q -b rep "$B"; printf 'k5 = "%s"\n' "$KEY" > "$k/s5.txt"; gk add s5
 gk checkout -q -b repc "$B"; echo clean > "$k/s5.txt"; gk add s5.txt; gk commit -q -m rep; RC="$(gk rev-parse HEAD)"
 gk replace "$R" "$RC"
 BL="$(printf 'k6 = "%s"\n' "$KEY" | gk hash-object -w --stdin)"   # метка на blob с ключом
+# Слияние с тремя родителями (octopus), ключ внесён в самом слиянии: remerge такие не показывает.
+for o in o1 o2 o3; do gk checkout -q -b "$o" "$B"; echo "$o" > "$k/$o.txt"; gk add "$o.txt"; gk commit -q -m "$o"; done
+gk checkout -q o1; O1="$(gk rev-parse HEAD)"; gk merge -q --no-commit o2 o3 >/dev/null 2>&1
+printf 'k7 = "%s"\n' "$KEY" > "$k/octo.txt"; gk add octo.txt; gk commit -q -m octopus; OC="$(gk rev-parse HEAD)"
 r2="$t/r2"; git init -q -b main "$r2"   # ключ в корневом коммите, log.showRoot=false прячет его изменения
 printf 'k = "%s"\n' "$KEY" > "$r2/k.txt"; git -C "$r2" add k.txt; git -C "$r2" -c user.name=t -c user.email=t@t commit -q -m root
 git -C "$r2" config log.showRoot false; R2="$(git -C "$r2" rev-parse HEAD)"
@@ -205,6 +209,8 @@ key 1 'ключ внесён в самом слиянии — стоп' "refs/he
 gk config log.diffMerges combined   # -m берёт вид из этой настройки; сочетанный вид gitleaks не разбирает
 key 1 'ключ в слиянии при log.diffMerges=combined — стоп' "refs/heads/m2 $E refs/heads/m2 $M2" origin x
 gk config --unset log.diffMerges
+[ "$(gk rev-list --parents -1 "$OC" | wc -w)" = 4 ] || { bad=$((bad+1)); echo "ПРОВАЛ: не собрано слияние с 3 родителями, проба слепа"; }
+key 1 'ключ в слиянии с 3+ родителями (octopus) — стоп' "refs/heads/o1 $OC refs/heads/o1 $O1" origin x
 key 1 'ключ с пометкой gitleaks:allow — стоп' "refs/heads/allow $AL refs/heads/allow $B" origin x
 printf 's4.txt:t-anthropic:1\n' > "$k/.gitleaksignore"   # запись без коммита глушит находку и в новых коммитах
 key 1 '.gitleaksignore в проекте — стоп всё равно' "refs/heads/ign $IG refs/heads/ign $B" origin x
