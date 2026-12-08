@@ -82,17 +82,18 @@ verdict() {
     echo "🔴 Заслон на секреты не отработал ($where, gitleaks код $rc) — отправка остановлена"
     return 1
   fi
-  # Сбой внутреннего git log gitleaks 8.30.1 отдаёт как «0, []» с «ERR [git] fatal: …» и «ERR error="…"» в
-  # журнале. Строка с fatal:, error: (или error= — так gitleaks пишет свои ошибки) или [git] — стоп; журнал не
-  # прочитан (grep не ответил ни «есть», ни «нет») — тоже стоп.
-  grep -qE 'fatal:|error[:=]|\[git\]' "$log" 2>/dev/null
-  case "$?" in
-    1) ;;
-    0) echo "🔴 Заслон на секреты: gitleaks сообщил об ошибке, в том числе внутреннего git ($where) — отправка остановлена"
-       return 1;;
-    *) echo "🔴 Заслон на секреты: журнал gitleaks не прочитан ($where) — отправка остановлена"
-       return 1;;
-  esac
+  # Сбой внутреннего git log gitleaks 8.30.1 отдаёт как «0, []» со строками уровня ERR в журнале («ERR [git] fatal:
+  # …», «ERR error="…"»). Признак — только поле уровня (log_awk): ERR или FTL — стоп; слова внутри сообщений не
+  # ищутся. Журнал не прочитан — тоже стоп.
+  local marks
+  if ! marks="$(LC_ALL=C awk "$log_awk" "$log" 2>/dev/null)"; then
+    echo "🔴 Заслон на секреты: журнал gitleaks не прочитан ($where) — отправка остановлена"
+    return 1
+  fi
+  if [ -n "$marks" ]; then
+    echo "🔴 Заслон на секреты: gitleaks сообщил об ошибке, в том числе внутреннего git ($where) — отправка остановлена"
+    return 1
+  fi
   if [ "$pyrc" != "0" ]; then
     echo "🔴 Заслон на секреты: разбор отчёта упал ($where, код $pyrc) — отправка остановлена"
     return 1
@@ -108,6 +109,12 @@ verdict() {
   fi
   return 0
 }
+
+# Журнал gitleaks (формат zerolog: время, уровень, сообщение; цвета снимаются): признак сбоя — уровень ERR или FTL,
+# и только он. Печатается метка «заслон <уровень>» — не строка: в строках бывают путь хранилища и сообщения git.
+# Слова внутри сообщений («[git]», «error=») не ищутся: путь build[git] и URL с error=access_denied давали ложный стоп.
+log_awk='{ gsub(/\033\[[0-9;]*m/, "") }
+$2 == "ERR" || $2 == "FTL" { print "заслон", $2 }'
 
 # Протокол pre-push: $1 — имя удалённого (или адрес), $2 — адрес, куда идёт отправка.
 remote_url="${2:-}"
@@ -364,13 +371,13 @@ secrets_check() (
     bg=$!
 
     # Отчёт — по трубе в разбор, итог разбора (правило, коммит, строка) — в $tmpd/sum.
-    # --log-level debug: молча упавший внутренний git log gitleaks 8.30.1 виден только на debug — «command aborted
-    # error="exit status N"»; на info — «0, []» без следа. Debug-журнал несёт куски содержимого («segment found:
-    # original=…» декодера), поэтому на диск идут только строки ошибок: stderr — синхронно через фильтр, код
-    # gitleaks и код фильтра — в $tmpd/rc.$refno.
-    { ( cd "$tmpd" && exec timeout 180 "$gitleaks_bin" detect --log-level debug \
+    # Уровень журнала — обычный. Молча упавший внутренний git gitleaks 8.30.1 виден только на debug, но debug-журнал
+    # несёт раскодированное содержимое файлов («segment found» декодера): ложный стоп на чистом коде и тело ключа на
+    # диске (находка Code Reviewer). Молчаливый сбой ловит свой фоновый git log -p (его код проверяется ниже).
+    # stderr — синхронно через log_awk: на диск — только метки уровня; код gitleaks и код фильтра — в $tmpd/rc.$refno.
+    { ( cd "$tmpd" && exec timeout 180 "$gitleaks_bin" detect \
           --source "$gd" --log-opts "--diff-merges=off $show_opts $range" "${gl_opts[@]}" ) 2>&1 >&3 3>&- \
-        | LC_ALL=C grep -E 'fatal:|error[:=]|\[git\]' > "$tmpd/log"
+        | LC_ALL=C awk "$log_awk" > "$tmpd/log"
       echo "${PIPESTATUS[0]} ${PIPESTATUS[1]}" > "$tmpd/rc.$refno"; } 3>&1 \
       | python3 -I -S -c "$report_py" > "$tmpd/sum" 2>/dev/null
     st=("${PIPESTATUS[@]}")
@@ -379,8 +386,8 @@ secrets_check() (
       echo "🔴 Заслон на секреты: код gitleaks не записан ($where) — отправка остановлена"
       return 1
     fi
-    # Фильтр журнала: 0 — есть строки ошибок (их найдёт verdict), 1 — нет; иное — журнал не прочитан.
-    if [ "$frc" != "0" ] && [ "$frc" != "1" ]; then
+    # Фильтр журнала (awk) обязан отработать с 0; иное — журнал не прочитан.
+    if [ "$frc" != "0" ]; then
       echo "🔴 Заслон на секреты: журнал gitleaks не прочитан ($where, код фильтра $frc) — отправка остановлена"
       return 1
     fi

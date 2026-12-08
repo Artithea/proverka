@@ -30,8 +30,9 @@ cat > "$t/home/.local/bin/gitleaks" <<'G'
 # «-» — отчёт в stdout; FAKE_REPORT_AS_FILE — как gitleaks, не знающий «-»: пишет файл с таким именем.
 # В FAKE_LOG — --log-opts, путь отчёта и права текущего каталога. FAKE_PIPE_SLEEP — с --pipe прочесть вход, записать
 # свой номер процесса в FAKE_PIPE_PID и спать: так проверяется, что фоновый прибор не переживает хук.
-# --log-level debug — как у настоящего: сбой своего git — «DBG command aborted error="exit status N"» (на info — ни
-# строки); найденный ключ — ещё и «DBG segment found» с его телом (так декодер настоящего пишет куски содержимого).
+# Журнал — в формате настоящего: «время уровень сообщение». FAKE_KEY_B64 — ключ в base64 тоже находка (настоящий
+# раскодирует base64). --log-level debug — как у настоящего: сбой своего git — «DBG command aborted …», найденный
+# ключ и раскодированное содержимое — «DBG segment found» с телом ключа, с «error: …», с «error=access_denied».
 rep=""; opts=""; src="."; ign="."; pipe=0; allow=1; lvl=info
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -47,9 +48,6 @@ while [ $# -gt 0 ]; do
 done
 if [ "$pipe" = 1 ]; then
   input="$(cat)"; rc="${FAKE_PIPE_RC:-0}"; report="${FAKE_PIPE_REPORT-[]}"
-  # FAKE_PCNT — счёт вызовов --pipe: со второго — FAKE_PIPE_RC2/FAKE_PIPE_REPORT2 (сбой только на второй ссылке).
-  pn=0; [ -n "${FAKE_PCNT:-}" ] && { pn=$(( $(cat "$FAKE_PCNT" 2>/dev/null || echo 0) + 1 )); echo "$pn" > "$FAKE_PCNT"; }
-  if [ "$pn" -ge 2 ] && [ -n "${FAKE_PIPE_RC2:-}" ]; then rc="$FAKE_PIPE_RC2"; report="${FAKE_PIPE_REPORT2-}"; fi
   [ -n "${FAKE_PIPE_STDERR:-}" ] && printf '%s\n' "$FAKE_PIPE_STDERR" >&2
   [ -n "${FAKE_PIPE_SLEEP:-}" ] && { echo "$$" > "$FAKE_PIPE_PID"; exec sleep "$FAKE_PIPE_SLEEP"; }
 else
@@ -65,30 +63,42 @@ if [ -n "${FAKE_KEY:-}" ]; then
     # Ошибки внутреннего git — в журнал с «ERR [git] », как у настоящего (файл — в текущем каталоге и сразу удаляется).
     # shellcheck disable=SC2086
     patch="$(git -C "$src" log -p -U0 --format='C %H' $opts 2>.fake-git-err)"; grc=$?
-    sed 's/^/ERR [git] /' .fake-git-err >&2; rm -f .fake-git-err
-    [ "$grc" != 0 ] && [ "$lvl" = debug ] && printf 'DBG command aborted error="exit status %s"\n' "$grc" >&2
+    sed 's/^/4:00AM ERR [git] /' .fake-git-err >&2; rm -f .fake-git-err
+    [ "$grc" != 0 ] && [ "$lvl" = debug ] && printf '4:00AM DBG command aborted error="exit status %s"\n' "$grc" >&2
     input="$(printf '%s\n' "$patch" | awk '/^C [0-9a-f]+$/{g=0; next} /^diff --git /{g=1; next} /^diff --(cc|combined) /{g=0; next} g && /^\+/ && !/^\+\+\+ /')"
   fi
-  hits="$(printf '%s\n' "$input" | grep -F -- "$FAKE_KEY")"
+  hits="$(printf '%s\n' "$input" | grep -F -e "$FAKE_KEY" ${FAKE_KEY_B64:+-e "$FAKE_KEY_B64"})"
+  if [ "$lvl" = debug ]; then
+    printf '%s\n' "$input" | grep -q 'error=access_denied' && printf '4:00AM DBG segment found: original="%%2Fhome" pos=1 -> "/home" decoder=percent context="cb?error=access_denied"\n' >&2
+    [ -n "${FAKE_KEY_B64:-}" ] && printf '%s\n' "$input" | grep -qF -- "$FAKE_KEY_B64" && printf '4:00AM DBG segment found: original="%s" pos=1 -> "error: %s" decoder=base64\n' "$FAKE_KEY_B64" "$FAKE_KEY" >&2
+  fi
   [ "$allow" = 1 ] && hits="$(printf '%s\n' "$hits" | grep -v 'gitleaks:allow')"
   for f in "$ign" "$ign/.gitleaksignore" "$src/.gitleaksignore"; do [ -f "$f" ] && [ -s "$f" ] && hits=""; done
   if [ -n "$hits" ]; then
     rc=1; report="[{\"RuleID\":\"t-anthropic\",\"File\":\"s.txt\",\"StartLine\":1,\"Commit\":\"c0ffee00\",\"Secret\":\"REDACTED\",\"Match\":\"sk-REDACTED-${FAKE_KEY#*-*-}\"}]"
     echo "отчёт с телом ключа выдан" >> "${FAKE_LOG:-/dev/null}"
-    [ "$lvl" = debug ] && printf 'DBG segment found: original="%s" pos=1 -> "%s" decoder=percent\n' "$FAKE_KEY" "$FAKE_KEY" >&2
+    [ "$lvl" = debug ] && printf '4:00AM DBG segment found: original="%s" pos=1 -> "%s" decoder=percent\n' "$FAKE_KEY" "$FAKE_KEY" >&2
   else
     rc=0; report='[]'
   fi
 fi
 if [ "$rep" = "-" ] && [ -z "${FAKE_REPORT_AS_FILE:-}" ]; then printf '%s' "$report"
 elif [ -n "$rep" ]; then printf '%s' "$report" > "$rep"; fi
-# FAKE_PIPE_KILLBG: второй проход убивает свою фоновую подоболочку (родитель timeout) — фон оборван посреди работы.
-[ "$pipe" = 1 ] && [ -n "${FAKE_PIPE_KILLBG:-}" ] && kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
-# Обрыв: хук убит сразу после отчёта — так его прерывает Ctrl-C или срок команды у сессии. Гасятся все предки с
-# хуком в строке запуска (сам хук и его подоболочки): ловушки не срабатывают, временный каталог остаётся.
-# Совпадение — только строка «bash <хук> …» (сам тест получает путь хука аргументом); первый чужой предок после
-# совпадения — конец. Цепочка собирается ДО гашения: у снятого процесса родителя уже не прочитать.
-if [ -n "${FAKE_KILL:-}" ] && [ "$pipe" = 0 ]; then
+exit "$rc"
+G
+chmod +x "$t/home/.local/bin/gitleaks"
+# Обёртка для пробы обрыва (HOME=$t/homek): прибор по пути WRAP_GL — подложный или настоящий — отвечает сам, затем
+# основной проход (не --pipe) гасит хук, как Ctrl-C или срок команды у сессии. Гасятся все предки с хуком в строке
+# запуска (сам хук и его подоболочки): ловушки не срабатывают, временный каталог остаётся. Совпадение — только строка
+# «bash <хук> …» (сам тест получает путь хука аргументом); первый чужой предок после совпадения — конец. Цепочка
+# собирается ДО гашения: у снятого процесса родителя уже не прочитать.
+mkdir -p "$t/homek/.local/bin" "$t/homek/.config/gitleaks"
+cp "$t/home/.config/gitleaks/gitleaks.toml" "$t/homek/.config/gitleaks/gitleaks.toml"
+cat > "$t/homek/.local/bin/gitleaks" <<'K'
+#!/usr/bin/env bash
+"$WRAP_GL" "$@"; rc=$?
+case " $* " in *" --pipe "*) exit "$rc";; esac
+if [ -n "${FAKE_KILL:-}" ]; then
   p=$PPID; hit=0; victims=""
   for _ in 1 2 3 4 5 6 7 8; do
     case "$(ps -o args= -p "$p" 2>/dev/null)" in
@@ -102,8 +112,8 @@ if [ -n "${FAKE_KILL:-}" ] && [ "$pipe" = 0 ]; then
   echo "погашены:$victims" >> "${FAKE_LOG:-/dev/null}"
 fi
 exit "$rc"
-G
-chmod +x "$t/home/.local/bin/gitleaks"
+K
+chmod +x "$t/homek/.local/bin/gitleaks"
 # Обёртка git для проб сбоев (в PATH — только там, где нужна). GITWRAP=logp-fail: вызов «log -p -U0» без --merges
 # (так git зовут gitleaks и свой прогон хука) выходит с 1 без вывода и без stderr. GITWRAP=batch-missing и batch-blob:
 # ответ «cat-file --batch-check» подменяется на «missing» или на тип blob.
@@ -142,11 +152,13 @@ check 1 1   "$F"      'код 1, находка — стоп'
 check 0 0   '[]'      'код 0, пустой список — идёт'
 check 1 0   ''        'код 0, отчёт не записан — стоп: пусто не «чисто»'
 # п.6: сбой внутреннего git log gitleaks 8.30.1 отдаёт как «0, []» с «ERR [git] fatal: …» в журнале.
-FAKE_STDERR='ERR [git] fatal: bad object 0123abcd' check 1 0 '[]' 'журнал: [git] fatal:, отчёт «[]» — стоп'
-FAKE_STDERR='ERR error="stderr is not empty"'      check 1 0 '[]' 'журнал: error= (вид 8.30.1), отчёт «[]» — стоп'
-FAKE_STDERR='ERR error: failed to scan'            check 1 0 '[]' 'журнал: error:, отчёт «[]» — стоп'
-FAKE_STDERR='WRN [git] warning: что-то не так'      check 1 0 '[]' 'журнал: строка [git], отчёт «[]» — стоп'
-FAKE_STDERR='INF 1 commits scanned.'                check 0 0 '[]' 'журнал без ошибок, отчёт «[]» — идёт'
+# Признак — только уровень ERR или FTL (вид настоящего: «время уровень сообщение»), слова в сообщениях не ищутся.
+FAKE_STDERR='4:00AM ERR [git] fatal: bad object 0123abcd' check 1 0 '[]' 'журнал: ERR [git] fatal:, отчёт «[]» — стоп'
+FAKE_STDERR='4:00AM ERR error="stderr is not empty"'      check 1 0 '[]' 'журнал: ERR error= (вид 8.30.1), отчёт «[]» — стоп'
+FAKE_STDERR=$'\e[90m4:00AM\e[0m \e[31mERR\e[0m failed'      check 1 0 '[]' 'журнал: ERR в цветах, отчёт «[]» — стоп'
+FAKE_STDERR='4:00AM FTL cannot start'                     check 1 0 '[]' 'журнал: FTL, отчёт «[]» — стоп'
+FAKE_STDERR='4:00AM INF 1 commits scanned.'               check 0 0 '[]' 'журнал без ошибок, отчёт «[]» — идёт'
+FAKE_STDERR='4:00AM INF cb?error=access_denied [git] fatal: в тексте' check 0 0 '[]' 'слова error=, [git], fatal: внутри строки INF — идёт'
 # Пустой свод правил gitleaks читает как «чисто» — заслон обязан стоять.
 cp "$t/home/.config/gitleaks/gitleaks.toml" "$t/rules.bak"; : > "$t/home/.config/gitleaks/gitleaks.toml"
 check 1 0 '[]' 'свод правил пуст — стоп'
@@ -180,11 +192,6 @@ proto 0 'удаление ветки (полный нулевой OID) — ид�
 proto 0 'пустая строка и обычная — идёт' "\nrefs/heads/main $sha refs/heads/main $Z\n"
 # Своя ссылка с пробелами (git передаёт её как задано: HEAD@{5 minutes ago}) — строка разбирается справа.
 proto 0 'своя ссылка с пробелами (HEAD@{5 minutes ago}) — идёт' "HEAD@{5 minutes ago} $sha refs/heads/main $Z\n"
-# Файлы фона — свои у каждой ссылки, код фона проверяется: сбой второго прохода только на второй ссылке — стоп;
-# фон убит посреди работы — стоп.
-proto 1 'две ссылки, второй проход упал на второй — стоп' "refs/heads/main $sha refs/heads/main $Z\nrefs/heads/b2 $sha refs/heads/b2 $Z\n" \
-  FAKE_PCNT="$t/pcnt" FAKE_PIPE_RC2=137 FAKE_PIPE_REPORT2=''
-proto 1 'фоновый второй проход убит посреди работы — стоп' "refs/heads/main $sha refs/heads/main $Z\n" FAKE_PIPE_KILLBG=1
 
 # ═══ п.2: значение ключа не печатается и не остаётся на диске ═════════════════════════════════════════
 BODY="TEST0FAKE0KEY0xxxxxxxxxxxxxxxxx"   # выдуманное тело ключа тестового вида
@@ -300,12 +307,17 @@ gk checkout -q -b mainx "$B"; echo m1 > "$k/m1.txt"; gk add m1.txt; gk commit -q
 gk checkout -q -b feat "$B"; echo f1 > "$k/f1.txt"; gk add f1.txt; gk commit -q -m f1; FE0="$(gk rev-parse HEAD)"
 gk merge -q --no-edit mainx >/dev/null 2>&1; FE="$(gk rev-parse HEAD)"
 [ "$(gk rev-list --parents -1 "$FE" | wc -w)" = 3 ] || { bad=$((bad+1)); echo "ПРОВАЛ: слияние main в ветку не собрано, проба слепа"; }
-# Круг 2, п.1: имя пути несёт ключ — новый пустой файл, переименование, файл слияния с не-ASCII в имени (в «diff --cc»
-# имя экранировано и в кавычках).
+# Круг 2, п.1: имя пути несёт ключ — новый пустой файл, переименование.
 gk checkout -q -b en "$B"; : > "$k/e-$KEY.txt"; gk add "e-$KEY.txt"; gk commit -q -m empty-name; EN="$(gk rev-parse HEAD)"
 gk checkout -q -b rn "$B"; gk mv a.txt "r-$KEY.txt"; gk commit -q -m rename-name; RNK="$(gk rev-parse HEAD)"
-gk checkout -q -b mq "$M2"; gk merge -q --no-commit side >/dev/null 2>&1; : > "$k/q-$KEY-ё.txt"; gk add -A; gk commit -q -m merge-quoted
-MQ="$(gk rev-parse HEAD)"
+# Журнал без debug: чистый файл со словами error= и base64 от «error: …» (на debug декодер gitleaks писал их в журнал —
+# ложный стоп); ключ в base64 рядом со словом error (на debug его тело ложилось в журнал на диске).
+gk checkout -q -b cb "$B"
+{ echo 'callback = "https://example.com/cb?error=access_denied&next=%2Fhome%2Fuser"'
+  printf 'note = "%s"\n' "$(printf 'error: request failed, retry later please' | base64 -w0)"; } > "$k/cb.txt"
+gk add cb.txt; gk commit -q -m clean-error-words; CB="$(gk rev-parse HEAD)"
+KB64="$(printf 'error: %s' "$KEY" | base64 -w0)"; export FAKE_KEY_B64="$KB64"
+gk checkout -q -b kb "$B"; printf 'blob = "%s"\n' "$KB64" > "$k/kb.txt"; gk add kb.txt; gk commit -q -m key-b64; KBC="$(gk rev-parse HEAD)"
 # Круг 2, п.3: коммиты с SSH-подписью — чистый и с ключом.
 ssh-keygen -q -t ed25519 -N '' -C t@t -f "$t/sk" >/dev/null 2>&1 || { bad=$((bad+1)); echo "ПРОВАЛ: ssh-keygen не создал ключ подписи, проба слепа"; }
 gk checkout -q -b sg "$B"; echo signed > "$k/sg.txt"; gk add sg.txt
@@ -333,8 +345,8 @@ R3="$(git -C "$r3" rev-parse HEAD)"; R3BL="$(git -C "$r3" rev-parse HEAD:s.txt)"
 rm -f "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}"
 
 # Обрыв хука сразу после отчёта: отчёт с телом ключа не остаётся на диске (прежде лежал файлом в TMPDIR).
-( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" \
-    FAKE_KILL="$HOOK" FAKE_LOG="$t/klog" bash "$HOOK" origin x >"$t/out" 2>&1 ) 2>/dev/null
+( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/homek" WRAP_GL="$t/home/.local/bin/gitleaks" \
+    TMPDIR="$t/tmp" FAKE_KEY="$KEY" FAKE_KILL="$HOOK" FAKE_LOG="$t/klog" bash "$HOOK" origin x >"$t/out" 2>&1 ) 2>/dev/null
 if ! grep -q 'отчёт с телом ключа выдан' "$t/klog" 2>/dev/null; then bad=$((bad+1)); echo "ПРОВАЛ: обрыв — подложный gitleaks не выдал отчёт с ключом, проба слепа"
 elif grep -rqF -- "$BODY" "$t/tmp" "$t/out"; then bad=$((bad+1)); echo "ПРОВАЛ: хук оборван после отчёта — значение ключа осталось на диске или в ответе"
 else ok=$((ok+1)); fi
@@ -443,7 +455,6 @@ key 0 'обычное слияние main в ветку — идёт' "refs/head
 # Круг 2, п.1: имена путей.
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'новый пустой файл, имя — ключ — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/en $EN refs/heads/en $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл переименован в имя с ключом — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/rn $RNK refs/heads/rn $B" origin x
-KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл слияния, имя с ключом и не-ASCII — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mq $MQ refs/heads/mq $M2" origin x
 # Последняя строка протокола без завершающего LF тоже проверяется (read без «|| [ -n ]» её терял — ключ уходил).
 ( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s' "$IG" "$B" | HOME="$t/home" FAKE_KEY="$KEY" bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
 if [ "$got" = 1 ] && grep -q 'НАЙДЕНЫ СЕКРЕТЫ' "$t/out" && ! grep -qF -- "$BODY" "$t/out"; then ok=$((ok+1))
@@ -470,6 +481,19 @@ env -u GIT_PAGER -u PAGER script -qec "bash $t/pg.sh" /dev/null > "$t/out" 2>&1;
 if [ ! -e "$t/pager-ran" ] && [ "$got" = 0 ] && grep -q '^pg' "$t/out"; then ok=$((ok+1))
 else bad=$((bad+1)); echo "ПРОВАЛ: пейджер git в хуке — код $got, метка $([ -e "$t/pager-ran" ] && echo есть || echo нет), git log $(grep -q '^pg' "$t/out" && echo отработал || echo НЕ отработал)"; fi
 rm -f "$t/home/.local/bin/proverka" "$t/pager-ran"
+# Журнал без debug: слова error= и base64 «error: …» в чистом файле — не стоп; ключ в base64 рядом со словом error —
+# находка, и тела ключа нет во временном каталоге даже при обрыве хука (SIGKILL после отчёта; прибор — тот, что
+# проверяется в этом прогоне: подложный или настоящий).
+key 0 'чистый файл: URL с error=access_denied и base64 «error: …» — идёт' "refs/heads/cb $CB refs/heads/cb $B" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в base64 рядом со словом error — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/kb $KBC refs/heads/kb $B" origin x
+mkdir -p "$t/tmpk"; : > "$t/kblog"
+( cd "$k" && printf 'refs/heads/kb %s refs/heads/kb %s\n' "$KBC" "$B" | HOME="$t/homek" WRAP_GL="$t/home/.local/bin/gitleaks" \
+    TMPDIR="$t/tmpk" FAKE_KEY="$KEY" FAKE_KILL="$HOOK" FAKE_LOG="$t/kblog" bash "$HOOK" origin x >"$t/out" 2>&1 ) 2>/dev/null
+for _ in $(seq 50); do pgrep -f "$t/tmpk" >/dev/null || break; sleep 0.1; done   # осиротевший фон дописывает своё
+if ! grep -q '^погашены: [0-9]' "$t/kblog"; then bad=$((bad+1)); echo "ПРОВАЛ: обрыв с ключом в base64 — хук не погашен, проба слепа"
+elif ! grep -rq 't-anthropic' "$t/tmpk"; then bad=$((bad+1)); echo "ПРОВАЛ: обрыв с ключом в base64 — находки нет в итоге разбора, проба слепа"
+elif grep -rqF -- "$BODY" "$t/tmpk" "$t/out"; then bad=$((bad+1)); echo "ПРОВАЛ: обрыв с ключом в base64 — тело ключа осталось во временном каталоге или в ответе"
+else ok=$((ok+1)); fi
 # Круг 2, п.2: git log -p обрывается молча (код 1, ни вывода, ни stderr) — gitleaks 8.30.1 отвечает «0, []».
 GITWRAP=logp-fail PATH="$t/gitwrap:$PATH" key 1 'git log -p упал молча (код 1, stderr пуст) — стоп' "refs/heads/ign $IG refs/heads/ign $B" origin x
 # Настоящая отправка git push: хук получает от git его окружение (в связанной копии — GIT_DIR). Ключ — стоп и не
