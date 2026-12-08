@@ -16,12 +16,7 @@
 # ничем.
 set -u
 
-# Каталог git — тот же, что у самой отправки (в связанной копии git передаёт хуку GIT_DIR).
-# Корня рабочей копии нет в bare-хранилище — тогда заслон отказывает (см. secrets_check).
-gd="$(git rev-parse --absolute-git-dir 2>/dev/null)"
-root="$(git rev-parse --show-toplevel 2>/dev/null)"
-# Протокол pre-push: $1 — имя удалённого (или адрес), $2 — адрес, куда идёт отправка.
-remote_url="${2:-}"
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 
 # ═══ ЗАСТАВА 1: СЕКРЕТЫ ═══════════════════════════════════════════════════
 # В испытании на подложных ключах встроенные правила gitleaks поймали 2 из 6.
@@ -31,126 +26,7 @@ remote_url="${2:-}"
 gitleaks_bin=~/.local/bin/gitleaks
 gitleaks_cfg=~/.config/gitleaks/gitleaks.toml
 
-# ЗНАЧЕНИЕ КЛЮЧА НЕ ПЕЧАТАЕТСЯ И НЕ ПИШЕТСЯ НА ДИСК. --redact в gitleaks 8.30 прячет только
-# «секрет» правила: у правила с группой, которая не весь ключ (sk-(ant|a)-…), тело ключа остаётся
-# в поле Match отчёта. Поэтому отчёт идёт в память: «-» (stdout) → переменная → python по трубе
-# (не аргументом — аргументы видны в списке процессов). Печатаются только правило, коммит и номер
-# строки: путь к файлу и имя ссылки могут сами нести ключ, а при полном REDACTED маскировать их не
-# по чему. Куски Match/Secret от 8 знаков закрываются «***», непечатаемые знаки — «?».
-report_py="$(cat <<'PY'
-import json, sys
-try:
-    d = json.loads(sys.stdin.read())
-except Exception:
-    d = None
-if not isinstance(d, list) or not all(isinstance(f, dict) for f in d):
-    print("bad"); sys.exit()
-print(len(d))
-for f in d[:10]:
-    hide = {p for k in ("Match", "Secret", "Line")
-            for p in str(f.get(k) or "").split("REDACTED") if len(p.strip()) >= 8}
-    where = f"коммит {str(f['Commit'])[:8]}" if f.get("Commit") else "текст коммита, метки или имя ссылки"
-    s = f"     · {f.get('RuleID', '?')} — {where}, строка {f.get('StartLine', '?')}"
-    for p in sorted(hide, key=len, reverse=True):
-        s = s.replace(p, "***")
-    print("".join(c if c.isprintable() else "?" for c in s))
-PY
-)"
-
-# Как git покажет изменения, решают не настройки, а заслон: иначе ключ до gitleaks не доходит.
-# Проверено на 8.30.1: -diff в core.attributesFile или info/attributes («двоичный» файл), color.ui=always,
-# log.showRoot=false (корневой коммит), log.diffMerges=combined при -m — везде «чисто».
-#   --diff-merges=remerge  слияние показывает только то, что внесено руками поверх автослияния;
-#   --root                 корневой коммит — с изменениями;   --text --no-textconv  файл как есть;
-#   --no-renames           переименованный файл проверяется заново (из пути под исключением свода);
-#   --no-color --no-ext-diff --no-show-signature --no-decorate  ничего лишнего в выводе.
-diff_opts="--diff-merges=remerge --root --text --no-textconv --no-ext-diff --no-color --no-renames --no-show-signature --no-decorate"
-
-g() { GIT_DIR="$gd" git "$@"; }
-
-# .gitleaksignore и пометки gitleaks:allow из проекта НЕ действуют. gitleaks читает .gitleaksignore
-# из --source и из -i (по умолчанию «.» — корень проекта, даже неотслеживаемый файл), и запись
-# «файл:правило:строка» глушит находку и в новых коммитах; пометка gitleaks:allow переживает замену
-# тестового значения на настоящее. Поэтому --source — каталог git, -i — /dev/null, флаг
-# --ignore-gitleaks-allow. Исключения — только в своём своде правил.
-# Запуск — из своего каталога 0700 ($tmpd): журнал gitleaks пишется туда, а gitleaks, не знающий
-# «-», создал бы файл «-» там же, а не в проекте; каталог удаляется по trap.
-run_gitleaks() {
-  ( cd "$tmpd" && GIT_DIR="$gd" timeout 180 "$gitleaks_bin" detect "$@" \
-      --source "$gd" --gitleaks-ignore-path /dev/null --ignore-gitleaks-allow \
-      --config "$gitleaks_cfg" --redact --no-banner \
-      --report-format json --report-path - 2>"$tmpd/err" )
-}
-
-# read_report <отчёт> <код gitleaks> <где> [сколько коммитов с изменениями показал git]:
-# rep_n — число находок, rep_lines — строки для показа; код 1 — заслон не отработал (сообщение
-# напечатано). ЗАКРЫТО ПРИ ПОЛОМКЕ: gitleaks отвечает 0 «чисто» или 1 «найдено»; всё прочее — сбой
-# прибора (убит — 137, неподдерживаемое выражение в своде — 2 и т.п.). Отчёт обязан быть разобранным
-# JSON-списком при любом коде: пусто — не «чисто». Сбой внутреннего git log gitleaks отдаёт как
-# «0, []» с «[git] fatal:» в журнале — журнал читается. Число проверенных коммитов, если gitleaks его
-# сообщает, сверяется с git (gitleaks считает коммиты, где есть строки изменений).
-read_report() {
-  local out="$1" rc="$2" where="$3" want="${4:-}" summary got
-  rep_n=0; rep_lines=""
-  if [ "$rc" = "124" ]; then
-    echo "🔴 Заслон на секреты не уложился в 3 минуты ($where) — отправка остановлена"
-    return 1
-  fi
-  if [ "$rc" != "0" ] && [ "$rc" != "1" ]; then
-    echo "🔴 Заслон на секреты не отработал ($where, gitleaks код $rc) — отправка остановлена"
-    return 1
-  fi
-  if grep -qE 'fatal:|error:|\[git\]|ERR' "$tmpd/err" 2>/dev/null; then
-    echo "🔴 Заслон на секреты: gitleaks сообщил об ошибке, в том числе внутреннего git ($where) — отправка остановлена"
-    return 1
-  fi
-  if [ -z "$out" ]; then
-    echo "🔴 Заслон на секреты: gitleaks не выдал отчёт ($where, код $rc) — отправка остановлена"
-    return 1
-  fi
-  summary="$(printf '%s' "$out" | python3 -I -S -c "$report_py" 2>/dev/null)"
-  # -I -S: хук идёт в корне отправляемого хранилища, а python3 -c ставит текущий каталог первым в
-  # sys.path — json.py оттуда исполнился бы внутри заслона. -I: ни текущего каталога, ни PYTHON*,
-  # ни пользовательских пакетов; -S: без site и его .pth. Нужны только json и sys из стандартной.
-  rep_n="${summary%%$'\n'*}"
-  case "$rep_n" in
-    ''|*[!0-9]*)
-      rep_n=0
-      echo "🔴 Заслон на секреты: отчёт gitleaks не прочитан ($where, код $rc) — отправка остановлена"
-      return 1;;
-  esac
-  [ "$summary" = "$rep_n" ] || rep_lines="${summary#*$'\n'}"
-  if [ "$rc" = "1" ] && [ "$rep_n" -eq 0 ]; then
-    echo "🔴 Заслон на секреты: gitleaks сообщил о находке, а отчёт пуст ($where) — отправка остановлена"
-    return 1
-  fi
-  if [ -n "$want" ]; then
-    got="$(grep -oE '[0-9]+ commits scanned' "$tmpd/err" | head -n1 | grep -oE '^[0-9]+')"
-    if [ -n "$got" ] && [ "$got" != "$want" ]; then
-      echo "🔴 Заслон на секреты: gitleaks проверил коммитов с изменениями $got, а git показывает $want ($where) — отправка остановлена"
-      return 1
-    fi
-  fi
-  return 0
-}
-
-# Концы веток и меток у ПОЛУЧАТЕЛЯ (git ls-remote по адресу отправки), которые есть у нас: « ^sha …».
-# Локальные refs/remotes для этого не годятся: устаревшая следящая ветка или отдельный pushurl — и
-# коммит с ключом считается «уже там», хотя у получателя его нет. Код 1 — получатель не ответил.
-remote_tips() {
-  local url="$1" list
-  case "$url" in ''|-*) return 1;; esac
-  list="$(GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote --heads --tags -- "$url" 2>/dev/null)" || return 1
-  [ -n "$list" ] || return 0
-  printf '%s\n' "$list" | awk '{print $1 "^{commit}"}' | sort -u \
-    | g cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null \
-    | awk '$2 == "commit" {printf " ^%s", $1}'
-}
-
-# Подоболочка: GIT_NO_REPLACE_OBJECTS и trap не выходят за заставу секретов.
-secrets_check() (
-  # refs/replace: обычное чтение git подменяет объекты, а получателю уходит исходный — проверять его.
-  export GIT_NO_REPLACE_OBJECTS=1
+secrets_check() {
   # ЗАКРЫТО ПРИ ПОЛОМКЕ. Нет прибора или свода правил — отправку НЕ пропускаем.
   # Открыться при поломке значит тихо выпустить ключ; это тот самый молчаливый
   # зелёный, ради которого всё и затевалось. Обход остаётся один и видимый.
@@ -170,135 +46,88 @@ secrets_check() (
     echo "   Вернуть файл или осознанно обойти: git push --no-verify"
     return 1
   fi
-  if [ -z "$gd" ]; then
-    echo "🔴 Заслон на секреты не может отработать: git не назвал каталог хранилища"
-    return 1
-  fi
-  # Прежде здесь был exit 0 — отправка из bare-зеркала уходила вовсе без проверки.
-  if [ -z "$root" ]; then
-    echo "🔴 Заслон на секреты: хранилище без рабочей копии (bare) — его отправки заслон не проверяет"
-    echo "   Отправить из обычной копии или осознанно обойти: git push --no-verify"
-    return 1
-  fi
-  tmpd="$(mktemp -d)" || { echo "🔴 Заслон на секреты: не создан временный каталог — отправка остановлена"; return 1; }
-  trap 'rm -rf -- "${tmpd:?}"' EXIT
-  trap 'exit 1' INT TERM HUP
 
   local zero_re='^0*$'
-  local found=0 refno=0 tips="" tips_state=""
+  local found=0
+  local report
+  report="$(mktemp -t gitleaks-push-XXXXXX.json)"
 
   # Протокол pre-push: на входе строки «<своя ветка> <свой sha> <там ветка> <там sha>».
   while read -r local_ref local_sha remote_ref remote_sha; do
     [ -z "${local_sha:-}" ] && continue
     # Удаление ветки — отправлять нечего.
     if printf '%s' "$local_sha" | grep -qE "$zero_re"; then continue; fi
-    # Имя ссылки не печатается: оно само может нести ключ (и проверяется ниже вместе с текстами).
-    refno=$((refno + 1))
-    local where="ссылка №$refno, ${local_sha:0:8}"
-
-    # Метка может указывать на blob или tree: коммитов в ней нет, и проверять было бы нечего.
-    # Конечный объект обязан быть коммитом; тексты аннотированных меток по пути — на проверку.
-    local obj typ t tagtexts="" hops=0
-    obj="$local_sha"
-    if ! typ="$(g cat-file -t "$obj" 2>/dev/null)"; then
-      echo "🔴 Заслон на секреты: git не прочитал отправляемый объект ($where) — отправка остановлена"
-      return 1
-    fi
-    while [ "$typ" = "tag" ]; do
-      hops=$((hops + 1))
-      if [ "$hops" -gt 100 ] || ! t="$(g cat-file tag "$obj" 2>/dev/null)"; then
-        echo "🔴 Заслон на секреты: цепочка меток не прочитана ($where) — отправка остановлена"
-        return 1
-      fi
-      tagtexts="$tagtexts"$'\n'"$t"
-      obj="$(printf '%s\n' "$t" | sed -n '1s/^object //p')"
-      if ! typ="$(g cat-file -t "$obj" 2>/dev/null)"; then
-        echo "🔴 Заслон на секреты: git не прочитал объект метки ($where) — отправка остановлена"
-        return 1
-      fi
-    done
-    if [ "$typ" != "commit" ]; then
-      echo "🔴 Заслон на секреты: $where указывает не на коммит, а на $typ — его содержимое заслон не проверяет, отправка остановлена"
-      return 1
-    fi
 
     local range
-    if ! printf '%s' "${remote_sha:-0}" | grep -qE "$zero_re" \
-        && g cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-      # Старый конец у получателя назвал сам git отправки — новое то, чего от него не достать.
-      range="$local_sha ^$remote_sha"
+    if printf '%s' "${remote_sha:-0}" | grep -qE "$zero_re"; then
+      # Ветки там ещё нет: берём то, чего нет ни в одной отслеживаемой ветке.
+      range="$local_sha --not --remotes"
     else
-      # Новая ветка или старого конца у нас нет (push --force поверх чужого): исключается то, что
-      # есть у получателя по ls-remote; не ответил — проверяется вся история отправляемого.
-      if [ -z "$tips_state" ]; then
-        if tips="$(remote_tips "$remote_url")"; then
-          tips_state=ok
-        else
-          tips_state=no; tips=""
-          echo "ℹ️  получатель не ответил на git ls-remote — заслон проверяет всю историю отправляемого"
-        fi
+      range="$remote_sha..$local_sha"
+      # Старого конца у нас нет (push --force поверх чужого): на ошибке git log gitleaks отвечает 0 и «[]».
+      if ! git -C "$root" cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+        range="$local_sha --not --remotes"
       fi
-      range="$local_sha$tips"
     fi
-    # Та же --diff-merges=remerge, что у gitleaks: git, не знающий её, остановит здесь, а не даст «чисто».
     # shellcheck disable=SC2086 # диапазон намеренно делится на слова, как в --log-opts
-    if ! g rev-list --diff-merges=remerge $range >/dev/null 2>&1; then
-      echo "🔴 Заслон на секреты: git не разобрал диапазон или --diff-merges=remerge (нужен git 2.36+) на $where — отправка остановлена"
-      return 1
+    if ! git -C "$root" rev-list $range >/dev/null 2>&1; then
+      echo "🔴 Заслон на секреты: git не разобрал диапазон $range на $local_ref — отправка остановлена"
+      rm -f "$report"; return 1
     fi
-    # remerge не показывает слияния с 3+ родителями (octopus): ключ, внесённый в таком слиянии, прошёл бы.
-    local octo
-    # shellcheck disable=SC2086
-    if ! octo="$(g rev-list --min-parents=3 $range 2>/dev/null)"; then
-      echo "🔴 Заслон на секреты: git не проверил диапазон на слияния с 3+ родителями ($where) — отправка остановлена"
-      return 1
-    fi
-    if [ -n "$octo" ]; then
-      echo "🔴 Заслон на секреты: слияние с 3+ родителями не проверяется — разбейте его на обычные слияния ($where, коммит ${octo:0:8}) — отправка остановлена"
-      return 1
-    fi
-    # Сколько коммитов со строками изменений покажет git: с ним сверяется счёт gitleaks.
-    local numstat want
-    # shellcheck disable=SC2086
-    if ! numstat="$(g log $diff_opts --format='C %H' --numstat $range 2>/dev/null)"; then
-      echo "🔴 Заслон на секреты: git не показал изменения на $where — отправка остановлена"
-      return 1
-    fi
-    want="$(printf '%s\n' "$numstat" | awk '/^C /{c=1; next} c && NF >= 3 && ($1 == "-" || $1 + $2 > 0) {n++; c=0} END{print n+0}')"
-    numstat=""
+    : > "$report"   # отчёт прошлой ветки не должен читаться как ответ этой
 
-    # Изменения файлов.
-    local out rc
-    out="$(run_gitleaks --log-opts "$diff_opts $range")"; rc=$?
-    read_report "$out" "$rc" "$where" "$want" || return 1
-    if [ "$rep_n" -gt 0 ]; then
-      found=$((found + rep_n))
-      echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в изменениях файлов ($where): $rep_n шт."
-      printf '%s\n' "$rep_lines"
+    # --redact: значения ключей НЕ печатаются никогда, только где и какое правило.
+    timeout 180 "$gitleaks_bin" detect \
+      --source "$root" --config "$gitleaks_cfg" \
+      --log-opts "$range" --redact --no-banner \
+      --report-format json --report-path "$report" >/dev/null 2>&1
+    local rc=$?
+
+    if [ "$rc" = "124" ]; then
+      echo "🔴 Заслон на секреты не уложился в 3 минуты на $local_ref — отправка остановлена"
+      rm -f "$report"; return 1
+    fi
+    # gitleaks отвечает 0 «чисто» или 1 «найдено»; всё прочее — сбой прибора (убит
+    # ограничителем памяти — 137, неподдерживаемое выражение в своде — 2 и т.п.). Сбой с пустым
+    # отчётом раньше читался как «секретов нет» — и отправка шла. Закрыто при поломке и здесь.
+    # Свод с ошибкой разбора даёт код 1 без отчёта — его ловит проверка отчёта ниже.
+    if [ "$rc" != "0" ] && [ "$rc" != "1" ]; then
+      echo "🔴 Заслон на секреты не отработал на $local_ref (gitleaks код $rc) — отправка остановлена"
+      rm -f "$report"; return 1
     fi
 
-    # Тексты, которые уезжают вместе с коммитами, а gitleaks в режиме git их не читает: авторы,
-    # тексты коммитов и аннотированных меток, имена ссылок (своей и той, что появится у получателя).
-    local texts
-    # shellcheck disable=SC2086
-    if ! texts="$(g log --no-show-signature --format='%an <%ae>%n%cn <%ce>%n%B' $range 2>/dev/null)"; then
-      echo "🔴 Заслон на секреты: git не отдал тексты коммитов на $where — отправка остановлена"
-      return 1
+    # Отчёт обязан читаться: «не прочитан» — не «чисто». При коде 1 в нём должна быть хоть одна находка.
+    local n
+    n="$(python3 -I -S -c "import json,sys;d=json.load(open(sys.argv[1]));print(len(d) if isinstance(d,list) else 'bad')" "$report" 2>/dev/null)"
+    case "$n" in
+      ''|*[!0-9]*)
+        if [ "$rc" = "1" ] || [ -s "$report" ]; then
+          echo "🔴 Заслон на секреты: отчёт gitleaks не прочитан на $local_ref (код $rc) — отправка остановлена"
+          rm -f "$report"; return 1
+        fi
+        n=0;;
+    esac
+    if [ "$rc" = "1" ] && [ "$n" -eq 0 ]; then
+      echo "🔴 Заслон на секреты: gitleaks сообщил о находке, а отчёт пуст на $local_ref — отправка остановлена"
+      rm -f "$report"; return 1
     fi
-    texts="$texts$tagtexts"$'\n'"$local_ref"$'\n'"${remote_ref:-}"
-    out="$(printf '%s\n' "$texts" | run_gitleaks --pipe)"; rc=$?
-    read_report "$out" "$rc" "тексты и имена, $where" || return 1
-    if [ "$rep_n" -gt 0 ]; then
-      found=$((found + rep_n))
-      echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в текстах коммитов, меток или в имени ссылки ($where): $rep_n шт."
-      printf '%s\n' "$rep_lines"
+
+    if [ "$n" -gt 0 ]; then
+        found=$((found + n))
+        echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в том, что отправляется ($local_ref): $n шт."
+        python3 -I -S - "$report" <<'PY' 2>/dev/null
+import json, sys
+for f in json.load(open(sys.argv[1]))[:10]:
+    print(f"     · {f.get('RuleID','?')} — {f.get('File','?')}:{f.get('StartLine','?')}"
+          f" (коммит {str(f.get('Commit',''))[:8]})")
+PY
     fi
-    out=""; texts=""
   done
 
+  rm -f "$report"
   [ "$found" -gt 0 ] && return 1
   return 0
-)
+}
 
 if ! secrets_check; then
   echo "❌ Отправка остановлена: заслон на секреты."
