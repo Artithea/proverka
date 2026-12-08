@@ -10,6 +10,7 @@ HOOK="$(readlink -f "${1:-$(dirname "$0")/../proverka-hook-push}")"
 REAL="${HOOK_TEST_GITLEAKS:-}"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/home/.local/bin" "$t/home/.config/gitleaks" "$t/repo" "$t/tmp"
+export TMPDIR="$t/tmp"   # временные файлы хука — только внутри каталога теста
 cat > "$t/home/.config/gitleaks/gitleaks.toml" <<'T'
 [[rules]]
 id = "t-anthropic"
@@ -148,6 +149,10 @@ for r in origin public empty; do git init -q --bare "$t/$r.git"; done
 gk remote add origin "$t/origin.git"; gk remote add public "$t/public.git"
 echo base > "$k/a.txt"; gk add a.txt; gk commit -q -m base; B="$(gk rev-parse HEAD)"
 gk checkout -q -b ign "$B"; printf 'k4 = "%s"\n' "$KEY" > "$k/s4.txt"; gk add s4.txt; gk commit -q -m ign; IG="$(gk rev-parse HEAD)"
+# Замена объекта: R несёт ключ, refs/replace подменяет его чистым RC — получателю уйдёт R.
+gk checkout -q -b rep "$B"; printf 'k5 = "%s"\n' "$KEY" > "$k/s5.txt"; gk add s5.txt; gk commit -q -m rep; R="$(gk rev-parse HEAD)"
+gk checkout -q -b repc "$B"; echo clean > "$k/s5.txt"; gk add s5.txt; gk commit -q -m rep; RC="$(gk rev-parse HEAD)"
+gk replace "$R" "$RC"
 
 # Обрыв хука сразу после отчёта: отчёт с телом ключа не остаётся на диске (прежде лежал файлом в TMPDIR).
 ( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" \
@@ -160,6 +165,20 @@ else ok=$((ok+1)); fi
 ( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" \
     FAKE_REPORT_AS_FILE=1 bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
 if [ "$got" = 1 ] && [ -z "$(find "$t" -name '-' 2>/dev/null)" ] && ! grep -rqF -- "$BODY" "$t/tmp" "$t/out"; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: gitleaks без «-» — ждали стоп и ни одного файла «-» с ключом, получили код $got: $(find "$t" -name '-' 2>/dev/null)"; fi
+
+# Дальше случаи с ключом; с HOOK_TEST_GITLEAKS их проверяет настоящий gitleaks (FAKE_KEY он не читает).
+[ -n "$REAL" ] && ln -sf "$(readlink -f "$REAL")" "$t/home/.local/bin/gitleaks"
+keyd() { # keyd <каталог> <ожидаемый код> <описание> <строка для хука> <аргументы хука…>; значение ключа в ответе — провал
+  local dir="$1" want="$2" what="$3" input="$4" got; shift 4
+  ( cd "$dir" && printf '%s\n' "$input" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" bash "$HOOK" "$@" >"$t/out" 2>&1 ); got=$?
+  if grep -qF -- "$BODY" "$t/out"; then bad=$((bad+1)); echo "ПРОВАЛ: $what — значение ключа в ответе хука"
+  elif [ -n "${KEY_EXPECT:-}" ] && ! grep -qF -- "$KEY_EXPECT" "$t/out"; then
+    bad=$((bad+1)); echo "ПРОВАЛ: $what — в ответе нет «$KEY_EXPECT» (код $got): $(grep '🔴' "$t/out" | head -1)"
+  elif [ "$got" = "$want" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: $what — ждали $want, получили $got"; fi
+}
+key() { keyd "$k" "$@"; }
+# п.3: refs/replace
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'refs/replace прячет коммит с ключом — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/rep $R refs/heads/rep $B" origin x
 
 echo "hook-push секреты: верно $ok, неверно $bad${REAL:+ (случаи с ключом — настоящим gitleaks $REAL)}"
 [ "$bad" = 0 ]
