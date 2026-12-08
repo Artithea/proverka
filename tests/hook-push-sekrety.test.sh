@@ -156,6 +156,7 @@ gk replace "$R" "$RC"
 BL="$(printf 'k6 = "%s"\n' "$KEY" | gk hash-object -w --stdin)"   # метка на blob с ключом
 TR="$(printf '100644 blob %s\tk6.txt\n' "$BL" | gk mktree)"         # метка на дерево с таким файлом
 gk tag -a tt -m tree "$TR"; TT="$(gk rev-parse tt)"
+git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 
 # Обрыв хука сразу после отчёта: отчёт с телом ключа не остаётся на диске (прежде лежал файлом в TMPDIR).
 ( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s\n' "$IG" "$B" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" \
@@ -185,6 +186,8 @@ KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'refs/replace прячет ко
 # п.4: метка на blob или tree
 KEY_EXPECT='не на коммит' key 1 'метка на blob с ключом — стоп «не на коммит»' "refs/tags/b6 $BL refs/tags/b6 $Z" origin x
 KEY_EXPECT='не на коммит' key 1 'аннотированная метка на дерево — стоп «не на коммит»' "refs/tags/tt $TT refs/tags/tt $Z" origin x
+# п.5: bare
+KEY_EXPECT='bare' keyd "$t/bare.git" 1 'отправка из bare-хранилища — стоп «bare»' "refs/heads/ign $IG refs/heads/ign $Z" public "$t/public.git"
 
 echo "hook-push секреты: верно $ok, неверно $bad${REAL:+ (случаи с ключом — настоящим gitleaks $REAL)}"
 [ "$bad" = 0 ]
