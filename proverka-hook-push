@@ -139,7 +139,24 @@ s == 2 { p = substr($0, 1, 2); if (p ~ /^[ +][ +]$/ && p ~ /\+/) print substr($0
 # 3 — двоичный файл в слиянии.
 pipe_input() {
   set -o pipefail
+  # Тексты, которые уезжают вместе с коммитами, а gitleaks в режиме git их не читает. Имена ссылок — своей и
+  # той, что появится у получателя.
+  printf '%s\n%s\n' "$local_ref" "${remote_ref:-}" || return 1
+  # Тексты меток по всей цепочке (метка на метку …): каждое звено — git cat-file tag; через $(…) идёт только
+  # имя следующего объекта из заголовка. Не прочитано — стоп.
+  local o="$local_sha" typ
+  while :; do
+    typ="$(git -C "$root" cat-file -t "$o")" || return 1
+    [ "$typ" = "tag" ] || break
+    git -C "$root" cat-file tag "$o" || return 1
+    o="$(git -C "$root" cat-file tag "$o" | sed -n '1s/^object //p')"
+    [ -n "$o" ] || return 1
+  done
+  # Авторы, коммиттеры и тексты коммитов.
   # shellcheck disable=SC2086 # диапазон намеренно делится на слова
+  git -C "$root" log --no-show-signature --format='%an <%ae>%n%cn <%ce>%n%B' $range || return 1
+  # Слияния.
+  # shellcheck disable=SC2086
   git -C "$root" log $merge_opts --format='C %H' $range | LC_ALL=C awk "$merge_awk"
   local ps=("${PIPESTATUS[@]}")
   [ "${ps[1]}" = 0 ] || return "${ps[1]}"
@@ -267,7 +284,7 @@ secrets_check() (
     wait "$bg"; bg=""
     local p_in p_gl p_py
     if ! read -r p_in p_gl p_py < "$tmpd/st2"; then
-      echo "🔴 Заслон на секреты: второй проход (слияния) не завершился ($where) — отправка остановлена"
+      echo "🔴 Заслон на секреты: второй проход (слияния, тексты, имена ссылок) не завершился ($where) — отправка остановлена"
       return 1
     fi
     if [ "$p_in" = "3" ]; then
@@ -275,13 +292,13 @@ secrets_check() (
       return 1
     fi
     if [ "$p_in" != "0" ]; then
-      echo "🔴 Заслон на секреты: git не отдал изменения слияний ($where, код $p_in) — отправка остановлена"
+      echo "🔴 Заслон на секреты: git не отдал слияния, тексты коммитов или меток ($where, код $p_in) — отправка остановлена"
       return 1
     fi
-    verdict "$tmpd/sum2" "$p_gl" "$p_py" "слияния, $where" "$tmpd/log2" || return 1
+    verdict "$tmpd/sum2" "$p_gl" "$p_py" "слияния и тексты, $where" "$tmpd/log2" || return 1
     if [ "$found_n" -gt 0 ]; then
       found=$((found + found_n))
-      echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в слияниях ($where): $found_n шт."
+      echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в слияниях, текстах коммитов и меток, авторах или имени ссылки ($where): $found_n шт."
       tail -n +2 "$tmpd/sum2"
     fi
   done

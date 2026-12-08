@@ -155,7 +155,7 @@ if [ "$got" = 0 ] && grep -q '^report-path=-$' "$t/log" && ! grep '^report-path=
 else bad=$((bad+1)); echo "ПРОВАЛ: отчёт gitleaks не в «-» или не из каталога 0700 (код $got, журнал: $(tr '\n' ' ' < "$t/log"))"; fi
 
 k="$t/k"
-gk() { git -C "$k" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+gk() { git -C "$k" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c tag.gpgsign=false -c advice.nestedTag=false "$@"; }
 git init -q -b main "$k"
 for r in origin public empty; do git init -q --bare "$t/$r.git"; done
 gk remote add origin "$t/origin.git"; gk remote add public "$t/public.git"
@@ -204,6 +204,12 @@ gk commit -q -m nb; NB="$(gk rev-parse HEAD)"
 gk checkout -q -b bo "$BN0"; echo other > "$k/o.txt"; gk add o.txt; gk commit -q -m bo; BO0="$(gk rev-parse HEAD)"
 gk merge -q bin1 >/dev/null 2>&1; BO="$(gk rev-parse HEAD)"
 [ "$(gk rev-list --parents -1 "$BO" | wc -w)" = 3 ] || { bad=$((bad+1)); echo "ПРОВАЛ: обычное слияние bo не собрано, проба слепа"; }
+# п.9: тексты. Ключ в тексте коммита, в авторе, в тексте метки; цепочка меток: внешняя чистая, внутренняя — с ключом.
+gk checkout -q -b msg "$B"; gk commit -q --allow-empty -m "fix: $KEY"; MS="$(gk rev-parse HEAD)"
+gk checkout -q -b au "$B"; git -C "$k" -c user.name="$KEY" -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m author; AU="$(gk rev-parse HEAD)"
+gk tag -a t1 -m "выпуск: $KEY" "$B"; TG="$(gk rev-parse t1)"
+gk tag -a tin -m "внутренняя: $KEY" "$B"; gk tag -a tout -m "внешняя, чистая" tin; TO="$(gk rev-parse tout)"
+[ "$(gk cat-file -t "$TO")" = tag ] && [ "$(gk cat-file tag "$TO" | sed -n '2s/^type //p')" = tag ] || { bad=$((bad+1)); echo "ПРОВАЛ: цепочка меток не собрана, проба слепа"; }
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 # Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
 r3="$t/r3"; git init -q -b main "$r3"
@@ -282,6 +288,12 @@ KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'контроль: ключ в 
 mkdir -p "$k/.git/info"; echo '*.txt -diff' > "$k/.git/info/attributes"
 KEY_EXPECT='двоичный файл' key 1 'ключ в слиянии в .txt при *.txt -diff — стоп «двоичный файл»' "refs/heads/tx $TX refs/heads/tx $BN2" origin x
 rm -f "$k/.git/info/attributes"
+# п.9: тексты коммитов и меток, имена ссылок, авторы.
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в тексте коммита — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/msg $MS refs/heads/msg $B" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в имени автора — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/au $AU refs/heads/au $B" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в тексте аннотированной метки — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/tags/t1 $TG refs/tags/t1 $Z" origin "$t/origin.git"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в тексте второй метки цепочки — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/tags/tout $TO refs/tags/tout $Z" origin "$t/origin.git"
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ в имени ветки — «НАЙДЕНЫ СЕКРЕТЫ», имя не печатается' "refs/heads/k-$KEY $B refs/heads/k-$KEY $Z" origin "$t/origin.git"
 # п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
 [ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
 KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x
