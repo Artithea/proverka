@@ -239,6 +239,18 @@ secrets_check() (
     return 1
   fi
 
+  # Атрибуты из дерева проекта (.gitattributes) не действуют ни на один показ изменений заслона: источник атрибутов —
+  # пустое дерево (git 2.40+). Закоммиченный «-diff» превращал файл в «двоичный», и чистое слияние, где обе стороны
+  # правили такой файл (THE A OS: pdfjs-*.mjs), давало ЛОЖНЫЙ стоп «Binary files». Свои info/attributes и
+  # core.attributesFile пользователя действуют по-прежнему; настоящий двоичный файл в слиянии — стоп, как был.
+  # hash-object без -w ничего не пишет.
+  local empty_tree
+  if ! empty_tree="$(git hash-object -t tree /dev/null 2>/dev/null)" || [ -z "$empty_tree" ]; then
+    echo "🔴 Заслон на секреты не может отработать: git не посчитал имя пустого дерева — отправка остановлена"
+    return 1
+  fi
+  export GIT_ATTR_SOURCE="$empty_tree"
+
   # Длина OID — по формату объектов хранилища (sha1 — 40, sha256 — 64): строка протокола проверяется по ней.
   local oid_len
   case "$(git rev-parse --show-object-format 2>/dev/null)" in

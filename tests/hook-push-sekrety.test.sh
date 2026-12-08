@@ -311,6 +311,17 @@ gk -c gpg.format=ssh -c user.signingkey="$t/sk.pub" commit -q -S -m signed-clean
 printf 'ks = "%s"\n' "$KEY" > "$k/sgk.txt"; gk add sgk.txt
 gk -c gpg.format=ssh -c user.signingkey="$t/sk.pub" commit -q -S -m signed-key; SGK="$(gk rev-parse HEAD)"
 gk cat-file commit "$SGK" | grep -q '^gpgsig ' || { bad=$((bad+1)); echo "ПРОВАЛ: коммит не подписан, проба слепа"; }
+# Круг 2, п.6: закоммиченный «*.mjs -diff»; обе стороны правят v.mjs, git сводит сам — чистое слияние (ATM); то же
+# слияние с ключом, дописанным в самом слиянии (ATK).
+gk checkout -q -b at0 "$B"; echo '*.mjs -diff' > "$k/.gitattributes"; printf 'a\nb\nc\nd\ne\nf\ng\n' > "$k/v.mjs"
+gk add .gitattributes v.mjs; gk commit -q -m at0; AT0="$(gk rev-parse HEAD)"
+gk checkout -q -b at1 "$AT0"; sed -i 's/^a$/A/' "$k/v.mjs"; gk commit -q -am at1
+gk checkout -q -b at2 "$AT0"; sed -i 's/^g$/G/' "$k/v.mjs"; gk commit -q -am at2; AT2="$(gk rev-parse HEAD)"
+gk merge -q --no-edit at1 >/dev/null 2>&1; ATM="$(gk rev-parse HEAD)"
+gk checkout -q -b atk "$AT2"; gk merge -q --no-commit at1 >/dev/null 2>&1; printf 'k10 = "%s"\n' "$KEY" >> "$k/v.mjs"
+gk add v.mjs; gk commit -q -m atk; ATK="$(gk rev-parse HEAD)"
+[ "$(gk rev-list --parents -1 "$ATM" | wc -w)" = 3 ] || { bad=$((bad+1)); echo "ПРОВАЛ: чистое слияние с -diff не собрано, проба слепа"; }
+gk checkout -q "$B" 2>/dev/null
 git clone -q --bare "$k" "$t/bare.git"   # bare-копия с коммитом-ключом в ветке ign
 # Хранилище без одного blob: коммиты читаются (rev-list хука проходит), а git log -p внутри gitleaks падает.
 r3="$t/r3"; git init -q -b main "$r3"
@@ -471,6 +482,12 @@ push_check "$k" 1 'git push из основной копии, ключ — ст�
 push_check "$t/wt" 1 'git push из связанной копии, ключ — стоп' "$WT:refs/heads/wtk"
 push_check "$t/wt" 0 'git push из связанной копии, чистое — уехало' "$B:refs/heads/wtclean"
 [ -z "$(git -C "$t/real.git" for-each-ref --format=x refs/heads/ign refs/heads/wtk)" ] || { bad=$((bad+1)); echo "ПРОВАЛ: коммит с ключом уехал при настоящей отправке"; }
+# Круг 2, п.6: рабочая копия на ветке с закоммиченным «*.mjs -diff» (как при обычной работе) — атрибуты проекта не
+# делают файл «двоичным» для заслона.
+gk checkout -q --detach "$ATK"
+key 0 'чистое слияние, обе стороны правят файл с -diff в .gitattributes проекта — идёт' "refs/heads/at2 $ATM refs/heads/at2 $AT2" origin x
+KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'ключ дописан в слиянии в файл с -diff из .gitattributes проекта — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/atk $ATK refs/heads/atk $AT2" origin x
+gk checkout -q "$B" 2>/dev/null
 # п.6 настоящим сбоем: blob с ключом не читается — gitleaks отвечает «0, []», а в журнале «[git] fatal:».
 [ -e "$r3/.git/objects/${R3BL:0:2}/${R3BL:2}" ] && { bad=$((bad+1)); echo "ПРОВАЛ: blob не удалён, проба слепа"; }
 KEY_EXPECT='сообщил об ошибке' keyd "$r3" 1 'внутренний git gitleaks упал на недостающем blob — стоп' "refs/heads/main $R3 refs/heads/main $R3B" origin x
