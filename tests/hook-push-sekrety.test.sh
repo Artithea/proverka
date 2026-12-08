@@ -178,6 +178,8 @@ proto 1 'короткий старый конец — стоп' "refs/heads/main
 proto 1 'OID в верхнем регистре — стоп' "refs/heads/main ${sha^^} refs/heads/main $Z\n"
 proto 0 'удаление ветки (полный нулевой OID) — идёт' "(delete) $Z refs/heads/old $sha\n"
 proto 0 'пустая строка и обычная — идёт' "\nrefs/heads/main $sha refs/heads/main $Z\n"
+# Своя ссылка с пробелами (git передаёт её как задано: HEAD@{5 minutes ago}) — строка разбирается справа.
+proto 0 'своя ссылка с пробелами (HEAD@{5 minutes ago}) — идёт' "HEAD@{5 minutes ago} $sha refs/heads/main $Z\n"
 # Файлы фона — свои у каждой ссылки, код фона проверяется: сбой второго прохода только на второй ссылке — стоп;
 # фон убит посреди работы — стоп.
 proto 1 'две ссылки, второй проход упал на второй — стоп' "refs/heads/main $sha refs/heads/main $Z\nrefs/heads/b2 $sha refs/heads/b2 $Z\n" \
@@ -442,6 +444,10 @@ key 0 'обычное слияние main в ветку — идёт' "refs/head
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'новый пустой файл, имя — ключ — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/en $EN refs/heads/en $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл переименован в имя с ключом — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/rn $RNK refs/heads/rn $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'файл слияния, имя с ключом и не-ASCII — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/mq $MQ refs/heads/mq $M2" origin x
+# Последняя строка протокола без завершающего LF тоже проверяется (read без «|| [ -n ]» её терял — ключ уходил).
+( cd "$k" && printf 'refs/heads/ign %s refs/heads/ign %s' "$IG" "$B" | HOME="$t/home" FAKE_KEY="$KEY" bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
+if [ "$got" = 1 ] && grep -q 'НАЙДЕНЫ СЕКРЕТЫ' "$t/out" && ! grep -qF -- "$BODY" "$t/out"; then ok=$((ok+1))
+else bad=$((bad+1)); echo "ПРОВАЛ: строка протокола без LF с ключом — ждали стоп «НАЙДЕНЫ СЕКРЕТЫ», получили код $got"; fi
 # Круг 2, п.5: cat-file отвечает «missing» или чужим типом — текст коммита не проверен, стоп (диапазон чистый:
 # без проверки заголовков отправка ушла бы).
 KEY_EXPECT='не найден или не коммит' GITWRAP=batch-missing PATH="$t/gitwrap:$PATH" key 1 'cat-file --batch-check: missing — стоп' "refs/heads/mo $MO1 refs/heads/mo $B" origin x

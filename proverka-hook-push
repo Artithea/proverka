@@ -272,13 +272,20 @@ secrets_check() (
   local found=0 refno=0 where st tips="" tips_state=""
 
   # Протокол pre-push: на входе строки «<своя ветка> <свой sha> <там ветка> <там sha>».
-  while read -r local_ref local_sha remote_ref remote_sha extra; do
-    # Строка протокола — ровно 4 поля (пустая строка — не ссылка), оба OID — полной длины и 16-ричные. Прежде
-    # строка из 1–3 полей пропускалась или читалась как «новая ветка», а короткий «0» — как удаление.
-    if [ -n "${local_ref:-}" ] && { [ -z "${remote_sha:-}" ] || [ -n "${extra:-}" ]; }; then
+  # Строка протокола разбирается СПРАВА: последние три поля — свой OID, ссылка у получателя, его OID; всё до них —
+  # своя ссылка (в ней бывают пробелы: HEAD@{5 minutes ago}). Последняя строка без LF тоже читается.
+  local line local_ref local_sha remote_ref remote_sha
+  local proto_re='^(.+) ([^ ]+) ([^ ]+) ([^ ]+)$'
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -z "$line" ] && continue   # пустая строка — не ссылка
+    # Строка протокола — ровно 4 поля, оба OID — полной длины и 16-ричные. Прежде строка из 1–3 полей
+    # пропускалась или читалась как «новая ветка», а короткий «0» — как удаление.
+    if ! [[ "$line" =~ $proto_re ]]; then
       echo "🔴 Заслон на секреты: строка протокола pre-push не из 4 полей — отправка остановлена"
       return 1
     fi
+    local_ref="${BASH_REMATCH[1]}"; local_sha="${BASH_REMATCH[2]}"
+    remote_ref="${BASH_REMATCH[3]}"; remote_sha="${BASH_REMATCH[4]}"
     if [ -n "${local_ref:-}" ] && { ! [[ "$local_sha" =~ ^[0-9a-f]+$ ]] || [ "${#local_sha}" != "$oid_len" ] \
         || ! [[ "$remote_sha" =~ ^[0-9a-f]+$ ]] || [ "${#remote_sha}" != "$oid_len" ]; }; then
       echo "🔴 Заслон на секреты: в строке протокола pre-push OID не полной длины ($oid_len) — отправка остановлена"
