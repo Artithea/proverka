@@ -47,6 +47,9 @@ while [ $# -gt 0 ]; do
 done
 if [ "$pipe" = 1 ]; then
   input="$(cat)"; rc="${FAKE_PIPE_RC:-0}"; report="${FAKE_PIPE_REPORT-[]}"
+  # FAKE_PCNT — счёт вызовов --pipe: со второго — FAKE_PIPE_RC2/FAKE_PIPE_REPORT2 (сбой только на второй ссылке).
+  pn=0; [ -n "${FAKE_PCNT:-}" ] && { pn=$(( $(cat "$FAKE_PCNT" 2>/dev/null || echo 0) + 1 )); echo "$pn" > "$FAKE_PCNT"; }
+  if [ "$pn" -ge 2 ] && [ -n "${FAKE_PIPE_RC2:-}" ]; then rc="$FAKE_PIPE_RC2"; report="${FAKE_PIPE_REPORT2-}"; fi
   [ -n "${FAKE_PIPE_STDERR:-}" ] && printf '%s\n' "$FAKE_PIPE_STDERR" >&2
   [ -n "${FAKE_PIPE_SLEEP:-}" ] && { echo "$$" > "$FAKE_PIPE_PID"; exec sleep "$FAKE_PIPE_SLEEP"; }
 else
@@ -79,6 +82,8 @@ if [ -n "${FAKE_KEY:-}" ]; then
 fi
 if [ "$rep" = "-" ] && [ -z "${FAKE_REPORT_AS_FILE:-}" ]; then printf '%s' "$report"
 elif [ -n "$rep" ]; then printf '%s' "$report" > "$rep"; fi
+# FAKE_PIPE_KILLBG: второй проход убивает свою фоновую подоболочку (родитель timeout) — фон оборван посреди работы.
+[ "$pipe" = 1 ] && [ -n "${FAKE_PIPE_KILLBG:-}" ] && kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
 # Обрыв: хук убит сразу после отчёта — так его прерывает Ctrl-C или срок команды у сессии. Гасятся все предки с
 # хуком в строке запуска (сам хук и его подоболочки): ловушки не срабатывают, временный каталог остаётся.
 # Совпадение — только строка «bash <хук> …» (сам тест получает путь хука аргументом); первый чужой предок после
@@ -159,6 +164,25 @@ git -C "$t/repo" branch -q b2
 got=$( cd "$t/repo" && printf 'refs/heads/main %s refs/heads/main 0000000000000000000000000000000000000000\nrefs/heads/b2 %s refs/heads/b2 0000000000000000000000000000000000000000\n' "$sha" "$sha" \
   | HOME="$t/home" FAKE_CNT="$t/cnt" FAKE_RC=0 FAKE_REPORT='[]' FAKE_RC2=137 FAKE_REPORT2='' bash "$HOOK" origin x >/dev/null 2>&1; echo $? )
 if [ "$got" = 1 ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: две ветки, сбой прибора — ждали 1, получили $got"; fi
+# Круг 2, п.4: строка протокола pre-push — ровно 4 поля, OID полной длины; удаление — только полный нулевой OID.
+proto() { # proto <ожидаемый код> <описание> <вход хука (строки через \n)> [переменные окружения…]
+  local want="$1" what="$2" input="$3" got; shift 3
+  ( cd "$t/repo" && printf "$input" | env HOME="$t/home" FAKE_RC=0 FAKE_REPORT='[]' "$@" bash "$HOOK" origin x >"$t/out" 2>&1 ); got=$?
+  if [ "$got" = "$want" ]; then ok=$((ok+1)); else bad=$((bad+1)); echo "ПРОВАЛ: $what — ждали $want, получили $got: $(grep '🔴' "$t/out" | head -1)"; fi
+}
+proto 1 'строка протокола из 3 полей — стоп' "refs/heads/main $sha refs/heads/main\n"
+proto 1 'строка протокола из 5 полей — стоп' "refs/heads/main $sha refs/heads/main $Z лишнее\n"
+proto 1 'строка протокола из 1 поля — стоп' "refs/heads/main\n"
+proto 1 'короткий «0» вместо своего OID (не удаление) — стоп' "refs/heads/main 0 refs/heads/main $Z\n"
+proto 1 'короткий старый конец — стоп' "refs/heads/main $sha refs/heads/main 1234\n"
+proto 1 'OID в верхнем регистре — стоп' "refs/heads/main ${sha^^} refs/heads/main $Z\n"
+proto 0 'удаление ветки (полный нулевой OID) — идёт' "(delete) $Z refs/heads/old $sha\n"
+proto 0 'пустая строка и обычная — идёт' "\nrefs/heads/main $sha refs/heads/main $Z\n"
+# Файлы фона — свои у каждой ссылки, код фона проверяется: сбой второго прохода только на второй ссылке — стоп;
+# фон убит посреди работы — стоп.
+proto 1 'две ссылки, второй проход упал на второй — стоп' "refs/heads/main $sha refs/heads/main $Z\nrefs/heads/b2 $sha refs/heads/b2 $Z\n" \
+  FAKE_PCNT="$t/pcnt" FAKE_PIPE_RC2=137 FAKE_PIPE_REPORT2=''
+proto 1 'фоновый второй проход убит посреди работы — стоп' "refs/heads/main $sha refs/heads/main $Z\n" FAKE_PIPE_KILLBG=1
 
 # ═══ п.2: значение ключа не печатается и не остаётся на диске ═════════════════════════════════════════
 BODY="TEST0FAKE0KEY0xxxxxxxxxxxxxxxxx"   # выдуманное тело ключа тестового вида

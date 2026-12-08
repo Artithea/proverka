@@ -232,6 +232,15 @@ secrets_check() (
     return 1
   fi
 
+  # Длина OID — по формату объектов хранилища (sha1 — 40, sha256 — 64): строка протокола проверяется по ней.
+  local oid_len
+  case "$(git rev-parse --show-object-format 2>/dev/null)" in
+    sha1) oid_len=40;;
+    sha256) oid_len=64;;
+    *) echo "🔴 Заслон на секреты не может отработать: git не назвал формат объектов — отправка остановлена"
+       return 1;;
+  esac
+
   # Свой каталог (mktemp -d — права 0700) удаляется при любом выходе из заставы; INT/TERM/HUP — через выход.
   # Фоновый второй проход ($bg) гасится там же: его звенья — прямые потомки фоновой подоболочки, а timeout
   # передаёт TERM самому gitleaks. После wait $bg пуст — чужой процесс с тем же номером не задет.
@@ -244,7 +253,18 @@ secrets_check() (
   local found=0 refno=0 where st tips="" tips_state=""
 
   # Протокол pre-push: на входе строки «<своя ветка> <свой sha> <там ветка> <там sha>».
-  while read -r local_ref local_sha remote_ref remote_sha; do
+  while read -r local_ref local_sha remote_ref remote_sha extra; do
+    # Строка протокола — ровно 4 поля (пустая строка — не ссылка), оба OID — полной длины и 16-ричные. Прежде
+    # строка из 1–3 полей пропускалась или читалась как «новая ветка», а короткий «0» — как удаление.
+    if [ -n "${local_ref:-}" ] && { [ -z "${remote_sha:-}" ] || [ -n "${extra:-}" ]; }; then
+      echo "🔴 Заслон на секреты: строка протокола pre-push не из 4 полей — отправка остановлена"
+      return 1
+    fi
+    if [ -n "${local_ref:-}" ] && { ! [[ "$local_sha" =~ ^[0-9a-f]+$ ]] || [ "${#local_sha}" != "$oid_len" ] \
+        || ! [[ "$remote_sha" =~ ^[0-9a-f]+$ ]] || [ "${#remote_sha}" != "$oid_len" ]; }; then
+      echo "🔴 Заслон на секреты: в строке протокола pre-push OID не полной длины ($oid_len) — отправка остановлена"
+      return 1
+    fi
     [ -z "${local_sha:-}" ] && continue
     # Удаление ветки — отправлять нечего.
     if printf '%s' "$local_sha" | grep -qE "$zero_re"; then continue; fi
@@ -301,8 +321,9 @@ secrets_check() (
     fi
 
     # Второй проход — gitleaks --pipe по pipe_input, в фоне: на 300 коммитах он стоит почти столько же, сколько
-    # основной (THE A OS: 4,9 с против 5,5 с). Итог прошлой ссылки не должен читаться как итог этой.
-    rm -f -- "$tmpd/st2" "$tmpd/sum2"
+    # основной (THE A OS: 4,9 с против 5,5 с). Файлы фона — свои у каждой ссылки: итог прошлой не читается как итог
+    # этой.
+    rm -f -- "$tmpd/st2.$refno" "$tmpd/sum2.$refno"
     ( cd "$tmpd" || exit 1
       set -o pipefail
       # Свой прогон того же git log -p, что зовёт gitleaks (те же опции, диапазон и каталог git): gitleaks 8.30.1
@@ -310,9 +331,9 @@ secrets_check() (
       # shellcheck disable=SC2086
       timeout 180 git -C "$gd" log -p -U0 --diff-merges=off $show_opts $range > /dev/null 2>&1 &
       gp=$!
-      pipe_input | timeout 180 "$gitleaks_bin" detect --pipe "${gl_opts[@]}" 2>"$tmpd/log2" \
-        | python3 -I -S -c "$report_py" > "$tmpd/sum2" 2>/dev/null
-      echo "${PIPESTATUS[*]}" > "$tmpd/st2"
+      pipe_input | timeout 180 "$gitleaks_bin" detect --pipe "${gl_opts[@]}" 2>"$tmpd/log2.$refno" \
+        | python3 -I -S -c "$report_py" > "$tmpd/sum2.$refno" 2>/dev/null
+      echo "${PIPESTATUS[*]}" > "$tmpd/st2.$refno"
       wait "$gp"; echo "$?" > "$tmpd/gl.$refno" ) &
     bg=$!
 
@@ -344,10 +365,16 @@ secrets_check() (
       tail -n +2 "$tmpd/sum"
     fi
 
-    # Итог второго прохода: коды звеньев «вход gitleaks разбор».
-    wait "$bg"; bg=""
+    # Итог второго прохода: коды звеньев «вход gitleaks разбор». Фон обязан завершиться с 0 — убитый или
+    # оборванный (код ≠ 0) не засчитывается, даже если файлы итога успели появиться.
+    local bgrc
+    wait "$bg"; bgrc=$?; bg=""
+    if [ "$bgrc" != "0" ]; then
+      echo "🔴 Заслон на секреты: второй проход завершился с кодом $bgrc ($where) — отправка остановлена"
+      return 1
+    fi
     local p_in p_gl p_py
-    if ! read -r p_in p_gl p_py < "$tmpd/st2"; then
+    if ! read -r p_in p_gl p_py < "$tmpd/st2.$refno"; then
       echo "🔴 Заслон на секреты: второй проход (слияния, тексты, имена ссылок) не завершился ($where) — отправка остановлена"
       return 1
     fi
@@ -359,7 +386,7 @@ secrets_check() (
       echo "🔴 Заслон на секреты: git не отдал слияния, тексты коммитов или меток ($where, код $p_in) — отправка остановлена"
       return 1
     fi
-    verdict "$tmpd/sum2" "$p_gl" "$p_py" "слияния и тексты, $where" "$tmpd/log2" || return 1
+    verdict "$tmpd/sum2.$refno" "$p_gl" "$p_py" "слияния и тексты, $where" "$tmpd/log2.$refno" || return 1
     local glc=""
     if ! read -r glc < "$tmpd/gl.$refno" || [ "$glc" != "0" ]; then
       echo "🔴 Заслон на секреты: git log -p отправляемого не отработал (код ${glc:-нет}) — gitleaks такой сбой глотает ($where) — отправка остановлена"
@@ -368,7 +395,7 @@ secrets_check() (
     if [ "$found_n" -gt 0 ]; then
       found=$((found + found_n))
       echo "🔴 НАЙДЕНЫ СЕКРЕТЫ в слияниях, текстах коммитов и меток, авторах или имени ссылки ($where): $found_n шт."
-      tail -n +2 "$tmpd/sum2"
+      tail -n +2 "$tmpd/sum2.$refno"
     fi
   done
 
