@@ -398,12 +398,12 @@ class Mesta:
             s.vhod.notify()
 
 
-def ochered(proekt, testy, papka, mest, vremya, konec, vrem, korotkie_pervymi=False):
-    """Все тесты на свободные места: процесс на файл или, с {vse}, один на всех, кого ждём."""
+def ochered(proekt, testy, papka, mest, vremya, konec, vrem, korotkie_pervymi=False, po_odnomu=False):
+    """Все тесты на свободные места: процесс на файл или, с {vse}, один на всех, кого ждём; po_odnomu — и с {vse} на файл."""
     raboty = []
     for nabor in proekt.n['nabor']:
         svoi = [f for f in sorted(testy) if proekt.testy[f] is nabor]
-        raboty += [(nabor, x) for x in ([[f] for f in svoi] if nabor['odin'] else [svoi] if svoi else [])]
+        raboty += [(nabor, x) for x in ([[f] for f in svoi] if nabor['odin'] or po_odnomu else [svoi] if svoi else [])]
     raboty.sort(key=lambda r: sum(vremya.get(f) or 1 + os.path.getsize(f) / 20000 for f in r[1]), reverse=not korotkie_pervymi)
     mesta = Mesta(mest)
 
@@ -520,6 +520,15 @@ def shag(proekt, imya, gde, mest, vremya, vrem, nachalo):
 
     kak = mest, vremya, nachalo + proekt.srok(imya)
     novye = ochered(proekt, idut, proekt.koren, *kak, vrem)
+    # Рядом с соседями файл идёт в разы дольше. Новый, который не уложился в предел, меряем ещё раз отдельно, и судит второй ответ, какой бы он ни был.
+    dolgo = {f: novye[f]['sek'] for f in idut & dob if novye[f]['itog'] == ZEL and novye[f]['sek'] > predel}
+    if dolgo:
+        razom = max(1, min(4, mest // 4))  # на 16 ядрах — четыре, на четырёх — один
+        print(f'новых дольше {predel} с: {len(dolgo)}, меряю ещё раз отдельно, разом {razom}:', flush=True)
+        for f, o in ochered(proekt, set(dolgo), proekt.koren, razom, *kak[1:], vrem, po_odnomu=True).items():
+            novye[f] = {**o, 'migaet': o['itog'] == KR}  # зелёный и красный на одном содержимом
+            if o['itog'] != ZEL:
+                novye[f]['pochemu'] = f'в тесноте зелёный за {dolgo[f]:.0f} с, отдельно: {o["pochemu"]}'
     try:
         if soder:
             chistaya_papka()
@@ -531,7 +540,7 @@ def shag(proekt, imya, gde, mest, vremya, vrem, nachalo):
         if o['itog'] == ZEL:
             vremya[f] = o['sek']
             if f in dob and o['sek'] > predel:
-                o.update(itog=NET, pochemu=f'новый файл идёт {o["sek"]:.0f} с, предел {predel}: раздели')
+                o.update(itog=NET, pochemu=f'новый файл идёт {o["sek"]:.0f} с, предел {predel}: раздели; в тесноте шёл {dolgo[f]:.0f} с')
     produkt, pravlenye = proekt.produkt(izm), {f for f in idut & izm if novye[f]['itog'] == ZEL} if imya == 'zayavka' else set()
     if pravlenye and produkt and not STOP:
         for f, slovo in na_prezhnem_kode(proekt, baza, izm, pravlenye, vrem, *kak).items():
@@ -546,7 +555,7 @@ def shag(proekt, imya, gde, mest, vremya, vrem, nachalo):
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
             f.write(f'imya={imya_fayla(soder, imya, gde)}\nput={papka}/otvety.json\n')
 
-    zametki = []
+    zametki = [f'{f}: в тесноте {sek:.0f} с, отдельно {novye[f]["sek"]:.0f} с' for f, sek in sorted(dolgo.items()) if novye[f]['itog'] == ZEL]
     if imya == 'zayavka' and baza:
         zametki += [f'на прежнем коде {f}: {otvety[f]["prezhnii"]}' for f in sorted(nado & izm) if otvety[f].get('prezhnii')]
         if produkt and not izm & set(testy):
