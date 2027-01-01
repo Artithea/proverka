@@ -25,7 +25,9 @@ jobs:
       - run: shellcheck -S warning sekrety.sh prognat.sh
       - id: t
         run: exec python3 -I proverka.py zayavka
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          HOOK_TEST_GITLEAKS: "${{ runner.tool_cache }}/gitleaks/8.30.1/gitleaks"  # его скачал sekrety.sh: случаи с ключом судит настоящий поиск, а не подставной
       - if: always() && steps.t.outputs.imya
         uses: actions/upload-artifact@v4
         with: { name: "${{ steps.t.outputs.imya }}", path: "${{ steps.t.outputs.put }}", retention-days: 90, overwrite: true }
