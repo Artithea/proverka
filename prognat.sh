@@ -1,5 +1,5 @@
 #!/bin/bash
-# Все проверки программы разом. Код 0 — все зелёные.
+# Все случаи программы разом. Код 0 — все зелёные. Крючок отправки — отдельно: tests/hook-push-sekrety.test.sh.
 cd "$(dirname "$0")/tests" || exit 2
 T="$(mktemp -d)" || exit 2
 trap 'rm -rf "$T"' EXIT
