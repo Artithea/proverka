@@ -53,16 +53,17 @@ class Otdelno(Uchebnyi):
         s.assertRegex(s.zayavka({'t/novyi.sh': s.dvazhdy('novyi', potom='sleep 15')}, 2), r'НЕ ПРОВЕРЕНО(.*\n)+.* отдельно: (не уложился в [1-3] с|не дошла очередь)')
 
     def test_staryi_bystryi_krasnyi_i_molchashchii_idut_odin_raz(s):
-        s.kommit({'t/staryi.sh': s.dvazhdy('staryi')})
-        s.zayavka({'t/staryi.sh': prochest(s.papka + '/t/staryi.sh') + ' # правка', 't/novyi.sh': s.dvazhdy('novyi'), 't/bystryi.sh': s.dvazhdy('bystryi', ':'), 't/krasnyi.sh': s.dvazhdy('krasnyi', 'sleep 1.3; false'),
-                   't/molchit.sh': s.dvazhdy('molchit', 'sleep 1.3; (exit 2)')}, 1)
+        s.nastroit(sverhu='predel_fayla = 2')
+        s.kommit({'t/staryi.sh': s.dvazhdy('staryi', 'sleep 2.3')})
+        s.zayavka({'t/staryi.sh': prochest(s.papka + '/t/staryi.sh') + ' # правка', 't/novyi.sh': s.dvazhdy('novyi', 'sleep 2.3'), 't/bystryi.sh': s.dvazhdy('bystryi', ':'), 't/krasnyi.sh': s.dvazhdy('krasnyi', 'sleep 2.3; false'),
+                   't/molchit.sh': s.dvazhdy('molchit', 'sleep 2.3; (exit 2)')}, 1)
         zhdem = {'staryi': 1, 'novyi': 2, 'bystryi': 1, 'krasnyi': 1, 'molchit': 1}
         s.assertEqual(zhdem, {x: s.shli(x) for x in zhdem})
 
     def test_chetvert_mest_no_ne_bolshe_chetyreh(s):
         """Четверо ждут друг друга: меньше мест — не дождутся. Пятый рядом с ними — уже теснота."""
         s.nastroit(sverhu='predel_fayla = 2')
-        for mest, razom in ((32, 4), (3, 1)):
+        for mest, razom in ((32, 4), (7, 1), (3, 1)):
             vstrecha = f'for _ in $(seq 60); do [ $(grep -c "+ vtoroi" {s.vrem}/zhurnal) -ge {razom} ] && break; sleep 0.05; done; sleep 0.2; [ $(grep -c "+ vtoroi" {s.vrem}/zhurnal) -ge {razom} ]'
             s.zayavka({f't/n{mest}-{i}.sh': s.dvazhdy(f'n{mest}-{i}', 'sleep 2.3', f'echo "+ vtoroi" >> {s.vrem}/zhurnal; {vstrecha}; k=$?; echo "- vtoroi" >> {s.vrem}/zhurnal; (exit $k)') for i in range(razom + 1)}, 0, PROVERKA_POTOKI=str(mest))
             idut, bolshe = 0, 0
