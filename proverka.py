@@ -463,14 +463,20 @@ def vyvod(proekt, zagolovok, otvety, nado, zametki=(), bedy=()):
     derzhat, bedy = {f: o for f, o in plohie.items() if f not in proekt.otlozheny}, [*proekt.bedy, *bedy]
     kod = 1 if any(o.get('itog') == KR for o in derzhat.values()) else 2 if derzhat or bedy else 0
     stroki, hvosty, byl = [f'{SLOVO[kod]} · {zagolovok}', *('  ' + x for x in zametki)], [], ''
-    for f, o in sorted(derzhat.items(), key=lambda x: x[1].get('itog') != KR)[:40]:
-        stroki.append(f'  {o.get("itog") or NET}: {f} — {o.get("pochemu") or "не запускался"}' + (f' · {o["progon"]}' if o.get('progon') else '')
-                      + (' · МИГАЕТ: на одном содержимом два разных ответа' if o.get('migaet') else ''))
+
+    def prichina(f, o):
+        nonlocal byl
         if o.get('hvost'):
-            hvosty += [f'── {f}', *('   | ' + x for x in (['то же самое'] if o['hvost'] == byl else o['hvost'].splitlines()[-15:]))]
+            hvosty.extend([f'── {f}', *('   | ' + x for x in (['то же самое'] if o['hvost'] == byl else o['hvost'].splitlines()[-15:]))])
             byl = o['hvost']
+        return f'{o.get("pochemu") or "не запускался"}' + (f' · {o["progon"]}' if o.get('progon') else '') \
+            + (' · МИГАЕТ: на одном содержимом два разных ответа' if o.get('migaet') else '')
+    for f, o in sorted(derzhat.items(), key=lambda x: x[1].get('itog') != KR)[:40]:
+        stroki.append(f'  {o.get("itog") or NET}: {f} — {prichina(f, o)}')
     stroki += [f'  … и ещё {len(derzhat) - 40}'] if len(derzhat) > 40 else []
-    stroki += [f'  отложен, не держит: {f} — до {proekt.otlozheny[f]["do"]}, {proekt.otlozheny[f]["zadacha"]}' for f in plohie if f in proekt.otlozheny]
+    for f, o in plohie.items():   # отложенный не держит, но причину называет: иначе поломку не отличить от занятой машины
+        if f in proekt.otlozheny:
+            stroki.append(f'  отложен, не держит: {f} — до {proekt.otlozheny[f]["do"]}, {proekt.otlozheny[f]["zadacha"]} · {o.get("itog") or NET}: {prichina(f, o)}')
     stroki += ['  ' + b for b in bedy]
     if proekt.dolg:
         stroki.append(f'  сами ещё не идут: {len(proekt.dolg)}, подключить до {min(proekt.otlozheny[f]["do"] for f in proekt.dolg)}')
