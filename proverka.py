@@ -380,19 +380,22 @@ class Mesta:
     """Сколько тестов пускать разом: сколько есть мест, а в тесноте меньше. Шестнадцать тестов на двух ядрах не быстрее четырёх и краснеют по срокам."""
     def __init__(s, mest):
         s.vsego = s.mozhno = mest
-        s.idut, s.kogda, s.vhod = [], 0, threading.Lock()
+        s.idut, s.kogda, s.vhod = 0, 0, threading.Condition()
 
     def __enter__(s):
-        with s.vhod:  # входят по одному; раз в секунду мест на одно меньше (но не меньше четырёх) или на одно больше
+        with s.vhod:  # раз в секунду мест на одно меньше (но не меньше четырёх) или на одно больше
             while True:
                 if time.monotonic() - s.kogda > 1:
                     s.kogda, s.mozhno = time.monotonic(), max(min(4, s.vsego), s.mozhno - 1) if tesno() else min(s.vsego, s.mozhno + 1)
-                if len(s.idut) < s.mozhno:
-                    return s.idut.append(1)
-                time.sleep(0.1)
+                if s.idut < s.mozhno:
+                    s.idut += 1
+                    return
+                s.vhod.wait(1)  # место освободилось — разбудят сразу
 
     def __exit__(s, *_):
-        s.idut.pop()
+        with s.vhod:
+            s.idut -= 1
+            s.vhod.notify()
 
 
 def ochered(proekt, testy, papka, mest, vremya, konec, vrem, korotkie_pervymi=False):

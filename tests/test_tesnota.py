@@ -15,7 +15,7 @@ class Tesnota(unittest.TestCase):
     def progon(s, tesno, mest, testov=100):
         """Сколько тестов шло разом: самое большее за весь прогон и под конец. Часы программы идут в десять раз быстрее."""
         m, idut, razom = programma(), [], []
-        m.time = types.SimpleNamespace(monotonic=lambda: time.monotonic() * 10, sleep=lambda sek: time.sleep(sek / 10))
+        m.time = types.SimpleNamespace(monotonic=lambda: time.monotonic() * 10, sleep=time.sleep)
         m.tesno = tesno
 
         def test(nabor, fayly, *_):
@@ -45,6 +45,17 @@ class Tesnota(unittest.TestCase):
         sprosili = []
         s.assertEqual(8, s.progon(lambda: sprosili.append(1) or len(sprosili) < 6, 8, 600)[1])
         s.assertGreater(len(sprosili), 9)
+
+    def test_svobodnoe_mesto_ne_prostaivaet(s):
+        def skolko(mest):
+            nachalo = time.monotonic()
+            s.progon(lambda: True, mest, 64)
+            return time.monotonic() - nachalo
+        for _ in range(3):  # пять мест в тесноте — те же четыре: очередь перед ними не должна стоить времени
+            rovno, s_ocheredyu = skolko(4), skolko(5)
+            if s_ocheredyu < 1.5 * rovno:
+                return
+        s.fail(f'64 коротких теста: {s_ocheredyu:.2f} с вместо {rovno:.2f} — место стояло пустым')
 
     def test_chitaem_tolko_svoi_srez(s):
         m = programma()
