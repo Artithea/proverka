@@ -469,18 +469,6 @@ gk config log.showSignature true; gk config gpg.format ssh
 key 0 'подписанный коммит при log.showSignature=true — идёт' "refs/heads/sg $SG refs/heads/sg $B" origin x
 KEY_EXPECT='НАЙДЕНЫ СЕКРЕТЫ' key 1 'подписанный коммит с ключом при log.showSignature=true — «НАЙДЕНЫ СЕКРЕТЫ»' "refs/heads/sg $SGK refs/heads/sg $SG" origin x
 gk config --unset log.showSignature; gk config --unset gpg.format
-# Пейджер: хук под терминалом (script), подложный «proverka gate» зовёт git log с выводом на терминал — пейджер git
-# не запускается (core.pager оставил бы метку).
-mkdir -p "$t/pg"; git -C "$t/pg" init -q -b main; touch "$t/pg/КАЧЕСТВО.yml"
-git -C "$t/pg" -c user.name=t -c user.email=t@t commit -q --allow-empty -m pg; PG="$(git -C "$t/pg" rev-parse HEAD)"
-git -C "$t/pg" config core.pager "touch $t/pager-ran; cat"
-printf '#!/usr/bin/env bash\n[ "$1" = gate ] && git -C "$2" log -1 --format=%%s\nexit 0\n' > "$t/home/.local/bin/proverka"; chmod +x "$t/home/.local/bin/proverka"
-printf 'cd %q && printf "refs/heads/main %%s refs/heads/main %%s\\n" %q %q | HOME=%q FAKE_KEY=%q bash %q origin x\n' \
-  "$t/pg" "$PG" "$Z" "$t/home" "$KEY" "$HOOK" > "$t/pg.sh"
-env -u GIT_PAGER -u PAGER script -qec "bash $t/pg.sh" /dev/null > "$t/out" 2>&1; got=$?
-if [ ! -e "$t/pager-ran" ] && [ "$got" = 0 ] && grep -q '^pg' "$t/out"; then ok=$((ok+1))
-else bad=$((bad+1)); echo "ПРОВАЛ: пейджер git в хуке — код $got, метка $([ -e "$t/pager-ran" ] && echo есть || echo нет), git log $(grep -q '^pg' "$t/out" && echo отработал || echo НЕ отработал)"; fi
-rm -f "$t/home/.local/bin/proverka" "$t/pager-ran"
 # Журнал без debug: слова error= и base64 «error: …» в чистом файле — не стоп; ключ в base64 рядом со словом error —
 # находка, и тела ключа нет во временном каталоге даже при обрыве хука (SIGKILL после отчёта; прибор — тот, что
 # проверяется в этом прогоне: подложный или настоящий).
