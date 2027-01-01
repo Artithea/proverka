@@ -365,12 +365,13 @@ def zapustit(nabor, fayly, papka, vrem, konec):
 
 
 def tesno(chei='/proc/self/cgroup', otkuda='/sys/fs/cgroup'):
-    """Ядра заняли соседи: тесты этого прогона готовы работать, а больше трети времени их ядро отдано чужим. Не измерить — не тесно."""
+    """Ядра заняли соседи: тесты этого прогона готовы работать, а пятую часть времени их ядро отдано чужим. Не измерить — не тесно.
+    Замер: один на 16 ядрах — от 3 до 17, вдвоём — от 20 до 30, рядом с десятком чужих прогонов — до 36."""
     try:
         with open(chei, encoding='utf-8') as f:
             svoya = f.read().split('0::', 1)[1].split('\n')[0]
         with open(f'{otkuda}{svoya}/cpu.pressure', encoding='utf-8') as f:
-            return float(re.search(r'^full avg10=([\d.]+)', f.read(), re.M)[1]) > 33
+            return float(re.search(r'^full avg10=([\d.]+)', f.read(), re.M)[1]) > 20
     except (OSError, IndexError, TypeError):
         return False
 

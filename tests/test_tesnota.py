@@ -50,7 +50,7 @@ class Tesnota(unittest.TestCase):
         m = programma()
         with tempfile.TemporaryDirectory() as p:
             os.makedirs(p + '/ci/moi')
-            for put, full in (('', 90), ('/ci', 90), ('/ci/moi', 12)):
+            for put, full in (('', 90), ('/ci', 22), ('/ci/moi', 17)):
                 with open(f'{p}{put}/cpu.pressure', 'w') as f:
                     f.write(f'some avg10=99.00 avg60=1.00 avg300=1.00 total=5\nfull avg10={full}.50 avg60=0.00 avg300=0.00 total=5\n')
             for srez, zhdem in (('0::/ci/moi\n', False), ('1:name=systemd:/ci/moi\n0::/ci\n', True), ('0::/net\n', False), ('', False)):
