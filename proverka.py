@@ -523,9 +523,11 @@ def shag(proekt, imya, gde, mest, vremya, vrem, nachalo):
     # Рядом с соседями файл идёт в разы дольше. Новый, который не уложился в предел, меряем ещё раз отдельно, и судит второй ответ, какой бы он ни был.
     dolgo = {f: novye[f]['sek'] for f in idut & dob if novye[f]['itog'] == ZEL and novye[f]['sek'] > predel}
     if dolgo:
-        razom = max(1, min(4, mest // 4))  # на 16 ядрах — четыре, на четырёх — один
-        print(f'новых дольше {predel} с: {len(dolgo)}, меряю ещё раз отдельно, разом {razom}:', flush=True)
-        for f, o in ochered(proekt, set(dolgo), proekt.koren, razom, *kak[1:], vrem, po_odnomu=True).items():
+        razom, otdelno = max(1, min(4, mest // 4)), {}  # на 16 ядрах — четыре, на четырёх — один
+        print(f'новых дольше {predel} с: {len(dolgo)}, меряю ещё раз отдельно, разом не больше {razom}:', flush=True)
+        for odin, skolko in ((True, razom), (False, 1)):  # команду с {vse} двое сразу не зовут: у неё бывает один порт или одна база на всех
+            otdelno |= ochered(proekt, {f for f in dolgo if testy[f]['odin'] is odin}, proekt.koren, skolko, *kak[1:], vrem, po_odnomu=True)
+        for f, o in otdelno.items():
             novye[f] = {**o, 'migaet': o['itog'] == KR}  # зелёный и красный на одном содержимом
             if o['itog'] != ZEL:
                 novye[f]['pochemu'] = f'в тесноте зелёный за {dolgo[f]:.0f} с, отдельно: {o["pochemu"]}'
