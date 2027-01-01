@@ -368,7 +368,9 @@ else bad=$((bad+1)); echo "ПРОВАЛ: фоновый gitleaks после вы
 [ -n "$alive" ] && kill "$pp" 2>/dev/null
 
 # Дальше случаи с ключом; с HOOK_TEST_GITLEAKS их проверяет настоящий gitleaks (FAKE_KEY он не читает).
-[ -n "$REAL" ] && ln -sf "$(readlink -f "$REAL")" "$t/home/.local/bin/gitleaks"
+if [ -n "$REAL" ]; then
+  [ -x "$REAL" ] && ln -sf "$(readlink -f "$REAL")" "$t/home/.local/bin/gitleaks" || { echo "ПРОВАЛ: настоящего gitleaks нет: $REAL"; exit 2; }
+fi
 keyd() { # keyd <каталог> <ожидаемый код> <описание> <строка для хука> <аргументы хука…>; значение ключа в ответе — провал
   local dir="$1" want="$2" what="$3" input="$4" got; shift 4
   ( cd "$dir" && printf '%s\n' "$input" | HOME="$t/home" TMPDIR="$t/tmp" FAKE_KEY="$KEY" bash "$HOOK" "$@" >"$t/out" 2>&1 ); got=$?
