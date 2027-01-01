@@ -74,9 +74,11 @@ class Gotovye(Uchebnyi):
     def test_otlozhennyi(s):
         def otlozhit(fayl, do):
             s.nastroit(snizu=f'[[otlozhen]]\nfayly = ["{fayl}"]\ndo = {do}\nzadacha = "№ 1"\npochemu = "мигает: прогоны 1 и 2"')
-            s.kommit({'t/drugoi.sh': 'echo x; exit 1'})
+            s.kommit({'t/drugoi.sh': 'echo сумма не сошлась; exit 1'})
         otlozhit('t/drugoi.sh', '2999-01-01')
-        s.assertIn('отложен, не держит: t/drugoi.sh — до 2999-01-01, № 1', s.pusk('zayavka', kod=0))
+        vyvod = s.pusk('zayavka', kod=0)
+        s.assertIn('отложен, не держит: t/drugoi.sh — до 2999-01-01, № 1 · красно: код 1', vyvod)
+        s.assertIn('── t/drugoi.sh\n   | сумма не сошлась', vyvod)
         s.pusk('mozhno', kod=0)
         otlozhit('t/drugoi.sh', '2020-01-01')
         s.pusk('zayavka', kod=1)
