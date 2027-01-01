@@ -1,0 +1,50 @@
+# Программа проверяет сама себя по своему же образцу (obrazec/proverka.yml).
+name: Проверки
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: proverki-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  proverki:
+    name: Проверки
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: bash sekrety.sh
+      - run: shellcheck -S warning sekrety.sh prognat.sh
+      - id: t
+        run: exec python3 -I proverka.py zayavka
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - if: always() && steps.t.outputs.imya
+        uses: actions/upload-artifact@v4
+        with: { name: "${{ steps.t.outputs.imya }}", path: "${{ steps.t.outputs.put }}", retention-days: 90, overwrite: true }
+
+  posle:
+    name: После слияния
+    if: github.event_name == 'push'
+    needs: proverki
+    concurrency: { group: posle, cancel-in-progress: false }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - id: t
+        run: exec python3 -I proverka.py posle
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - if: always() && steps.t.outputs.imya
+        uses: actions/upload-artifact@v4
+        with: { name: "${{ steps.t.outputs.imya }}", path: "${{ steps.t.outputs.put }}", retention-days: 90, overwrite: true }

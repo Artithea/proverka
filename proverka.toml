@@ -1,0 +1,24 @@
+# Программа проверяет сама себя. Это же — живой пример настроек.
+est = ["tests/test_*.py", "tests/*.test.sh"]
+dokumenty = ["*.md", "LICENSE", ".gitignore"]
+podsobnye = ["tests/uchebnyi.py"]
+zashchita_net = ["деньги", "вход", "права", "данные"]
+predel_fayla = 120  # секунд на новый файл: эти поднимают учебные проекты целиком
+
+[sreda]
+"python3 --version" = "Python 3.12"
+
+[zashchita]
+"выпуск" = ["tests/test_vypusk.py", "tests/test_tretii_shag.py", "tests/test_skripty.py"]
+
+[[nabor]]
+imya = "программа"
+shag = "заявка"
+fayly = ["tests/test_*.py"]
+komanda = "python3 {}"
+
+[[nabor]]
+imya = "крючок отправки"
+shag = "заявка"
+fayly = ["tests/*.test.sh"]
+komanda = "bash {} proverka-hook-push"
