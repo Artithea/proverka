@@ -17,7 +17,7 @@
 Настройки — proverka.toml в корне проекта. Нужны git и Python 3.11 или новее.
 Ответ привязан к содержимому: ко всем файлам, кроме документов. Хранит его GitHub, файлом прогона.
 """
-import datetime, glob, hashlib, io, itertools, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time, tomllib
+import datetime, glob, hashlib, io, itertools, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, tomllib
 import urllib.parse, urllib.request, xml.etree.ElementTree as ET, zipfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -364,6 +364,36 @@ def zapustit(nabor, fayly, papka, vrem, konec):
     return otv
 
 
+def tesno(chei='/proc/self/cgroup', otkuda='/sys/fs/cgroup'):
+    """Ядра заняли соседи: тесты этого прогона готовы работать, а больше трети времени их ядро отдано чужим. Не измерить — не тесно."""
+    try:
+        with open(chei, encoding='utf-8') as f:
+            svoya = f.read().split('0::', 1)[1].split('\n')[0]
+        with open(f'{otkuda}{svoya}/cpu.pressure', encoding='utf-8') as f:
+            return float(re.search(r'^full avg10=([\d.]+)', f.read(), re.M)[1]) > 33
+    except (OSError, IndexError, TypeError):
+        return False
+
+
+class Mesta:
+    """Сколько тестов пускать разом: сколько есть мест, а в тесноте меньше. Шестнадцать тестов на двух ядрах не быстрее четырёх и краснеют по срокам."""
+    def __init__(s, mest):
+        s.vsego = s.mozhno = mest
+        s.idut, s.kogda, s.vhod = [], 0, threading.Lock()
+
+    def __enter__(s):
+        with s.vhod:  # входят по одному; раз в секунду мест на одно меньше (но не меньше четырёх) или на одно больше
+            while True:
+                if time.monotonic() - s.kogda > 1:
+                    s.kogda, s.mozhno = time.monotonic(), max(min(4, s.vsego), s.mozhno - 1) if tesno() else min(s.vsego, s.mozhno + 1)
+                if len(s.idut) < s.mozhno:
+                    return s.idut.append(1)
+                time.sleep(0.1)
+
+    def __exit__(s, *_):
+        s.idut.pop()
+
+
 def ochered(proekt, testy, papka, mest, vremya, konec, vrem, korotkie_pervymi=False):
     """Все тесты на свободные места: процесс на файл или, с {vse}, один на всех, кого ждём."""
     raboty = []
@@ -371,10 +401,12 @@ def ochered(proekt, testy, papka, mest, vremya, konec, vrem, korotkie_pervymi=Fa
         svoi = [f for f in sorted(testy) if proekt.testy[f] is nabor]
         raboty += [(nabor, x) for x in ([[f] for f in svoi] if nabor['odin'] else [svoi] if svoi else [])]
     raboty.sort(key=lambda r: sum(vremya.get(f) or 1 + os.path.getsize(f) / 20000 for f in r[1]), reverse=not korotkie_pervymi)
+    mesta = Mesta(mest)
 
     def odna(r):
         try:
-            return zapustit(*r, papka, vrem, konec)
+            with mesta:
+                return zapustit(*r, papka, vrem, konec)
         except Exception as e:  # сбой самой программы — не ответ теста
             return {f: {'itog': NET, 'sek': 0, 'pochemu': f'сбой запуска: {e!r}'[:300], 'hvost': ''} for f in r[1]}
 
