@@ -28,7 +28,7 @@ class Ishody(Uchebnyi):
         s.kommit({'t/drugoi.sh': f'echo x; (sleep 4; touch {s.vrem}/zhiv) & sleep 60'})
         s.assertIn('не уложился в 3 с', s.pusk('zayavka', kod=2))
         for kak in ('TMPDIR=/', 'setsid', 'TMPDIR=/ setsid', 'PROVERKA_ZAPUSK= setsid'):  # сменил папку, ушёл из группы, ушёл и сменил одну из меток
-            s.kommit({'t/drugoi.sh': f'echo x; {kak} bash -c "sleep 1; touch {s.vrem}/zhiv" & sleep 0.3'})
+            s.kommit({'t/drugoi.sh': f'echo x; {kak} bash -c "sleep 1 && touch {s.vrem}/zhiv" & sleep 0.3'})
             s.pusk('zayavka', kod=0)
             time.sleep(1.5)
             s.assertFalse(os.path.exists(s.vrem + '/zhiv'), kak)
