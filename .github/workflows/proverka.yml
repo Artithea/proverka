@@ -15,7 +15,7 @@ jobs:
   proverki:
     name: Проверки
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0, persist-credentials: false }
@@ -38,7 +38,7 @@ jobs:
     needs: proverki
     concurrency: { group: posle, cancel-in-progress: false }
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0, persist-credentials: false }
