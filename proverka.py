@@ -306,7 +306,7 @@ def zapustit(nabor, fayly, papka, vrem, konec):
     os.mkdir(svoya)
     with open(zhurnal, 'wb') as z:
         p = subprocess.Popen(['bash', '-o', 'pipefail', '-c', kom.replace('{otchet}', shlex.quote(otchet)).replace('{vse}', shlex.join(fayly)).replace('{}', shlex.quote(fayly[0]))],
-                             cwd=papka, env={**CHISTO, 'TMPDIR': svoya}, stdin=subprocess.DEVNULL, stdout=z, stderr=subprocess.STDOUT, start_new_session=True)
+                             cwd=papka, env={**CHISTO, 'TMPDIR': svoya, 'PROVERKA_ZAPUSK': svoya}, stdin=subprocess.DEVNULL, stdout=z, stderr=subprocess.STDOUT, start_new_session=True)
         ZHIVYE.add(p.pid)
         if STOP:  # остановили, пока запускался
             ubit(p.pid)
@@ -317,10 +317,10 @@ def zapustit(nabor, fayly, papka, vrem, konec):
         ubit(p.pid)  # и сам тест, и всё, что он после себя оставил
         p.wait()
         ZHIVYE.discard(p.pid)
-        for put in glob.glob('/proc/[0-9]*/environ'):  # timeout, setsid и службы из группы ушли; своих выдаёт TMPDIR
+        for put in glob.glob('/proc/[0-9]*/environ'):  # timeout, setsid и службы из группы ушли; своих выдаёт метка
             try:
                 with open(put, 'rb') as f:
-                    if os.fsencode(f'TMPDIR={svoya}') in f.read().split(b'\0'):
+                    if os.fsencode(f'PROVERKA_ZAPUSK={svoya}') in f.read().split(b'\0'):
                         os.kill(int(put.split('/')[2]), signal.SIGKILL)
             except OSError:  # чужой или уже кончился
                 pass
