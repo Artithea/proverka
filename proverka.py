@@ -317,10 +317,10 @@ def zapustit(nabor, fayly, papka, vrem, konec):
         ubit(p.pid)  # и сам тест, и всё, что он после себя оставил
         p.wait()
         ZHIVYE.discard(p.pid)
-        for put in glob.glob('/proc/[0-9]*/environ'):  # timeout, setsid и службы из группы ушли; своих выдаёт метка
+        for put in glob.glob('/proc/[0-9]*/environ'):  # timeout, setsid и службы из группы ушли; своих выдаёт метка: тест мог сменить одну из двух
             try:
                 with open(put, 'rb') as f:
-                    if os.fsencode(f'PROVERKA_ZAPUSK={svoya}') in f.read().split(b'\0'):
+                    if {os.fsencode(f'{k}={svoya}') for k in ('PROVERKA_ZAPUSK', 'TMPDIR')} & set(f.read().split(b'\0')):
                         os.kill(int(put.split('/')[2]), signal.SIGKILL)
             except OSError:  # чужой или уже кончился
                 pass
